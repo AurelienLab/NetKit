@@ -422,6 +422,135 @@ export namespace httpcheck {
 
 }
 
+export namespace osint {
+	
+	export class Edge {
+	    from: string;
+	    to: string;
+	    kind: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new Edge(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.from = source["from"];
+	        this.to = source["to"];
+	        this.kind = source["kind"];
+	    }
+	}
+	export class Source {
+	    name: string;
+	    status: string;
+	    count: number;
+	    ms: number;
+	    error: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new Source(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.status = source["status"];
+	        this.count = source["count"];
+	        this.ms = source["ms"];
+	        this.error = source["error"];
+	    }
+	}
+	export class Node {
+	    id: string;
+	    kind: string;
+	    label: string;
+	    flagged: boolean;
+	    sources: string[];
+	    data: Record<string, string>;
+	
+	    static createFrom(source: any = {}) {
+	        return new Node(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.kind = source["kind"];
+	        this.label = source["label"];
+	        this.flagged = source["flagged"];
+	        this.sources = source["sources"];
+	        this.data = source["data"];
+	    }
+	}
+	export class Graph {
+	    runId: string;
+	    // Go type: time
+	    at: any;
+	    domain: string;
+	    nodes: Node[];
+	    edges: Edge[];
+	    sources: Source[];
+	    durationMs: number;
+	    cancelled: boolean;
+	    truncated: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new Graph(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.runId = source["runId"];
+	        this.at = this.convertValues(source["at"], null);
+	        this.domain = source["domain"];
+	        this.nodes = this.convertValues(source["nodes"], Node);
+	        this.edges = this.convertValues(source["edges"], Edge);
+	        this.sources = this.convertValues(source["sources"], Source);
+	        this.durationMs = source["durationMs"];
+	        this.cancelled = source["cancelled"];
+	        this.truncated = source["truncated"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+	export class Options {
+	    sources: string[];
+	    depth: number;
+	    resolve: boolean;
+	    maxHosts: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new Options(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sources = source["sources"];
+	        this.depth = source["depth"];
+	        this.resolve = source["resolve"];
+	        this.maxHosts = source["maxHosts"];
+	    }
+	}
+
+}
+
 export namespace ping {
 	
 	export class Stats {

@@ -1,0 +1,5 @@
+www.netkit.test,192.0.2.10
+vpn.netkit.test,192.0.2.30
+netkit.test,192.0.2.10
+other.test,198.51.100.1
+broken line

@@ -16,6 +16,7 @@ import (
 	"NetKit/internal/modules/dnsinspect"
 	"NetKit/internal/modules/dnsprop"
 	"NetKit/internal/modules/httpcheck"
+	"NetKit/internal/modules/osint"
 	"NetKit/internal/modules/ping"
 	"NetKit/internal/modules/ports"
 	"NetKit/internal/modules/tlscert"
@@ -46,6 +47,7 @@ type App struct {
 	updater  *update.Updater
 	whois    *whois.Client
 	scanner  *ports.Scanner
+	mapper   *osint.Mapper
 }
 
 // NewApp wires the core services. The UI context arrives later in startup.
@@ -69,6 +71,7 @@ func NewApp(version string) *App {
 	})
 	a.whois = whois.NewClient(appName + "/" + version)
 	a.scanner = ports.NewScanner(core.EmitterFunc(a.emit))
+	a.mapper = osint.NewMapper(core.EmitterFunc(a.emit), appName+"/"+version)
 	return a
 }
 
@@ -140,6 +143,7 @@ func (a *App) beforeClose(ctx context.Context) bool {
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	a.mapper.CancelAll()
 	a.scanner.CancelAll()
 	a.manager.StopAll()
 }
@@ -312,6 +316,14 @@ func (a *App) PortScan(scanID, host, portSpec string, timeoutMs int) (ports.Scan
 }
 
 func (a *App) PortScanCancel(scanID string) { a.scanner.Cancel(scanID) }
+
+// ---- OSINT map (v0.4.0): passive sources only, never the discovered hosts.
+
+func (a *App) OSINTMap(runID, domain string, opts osint.Options) (osint.Graph, error) {
+	return a.mapper.Map(a.context(), runID, domain, opts)
+}
+
+func (a *App) OSINTCancel(runID string) { a.mapper.Cancel(runID) }
 
 // ---- Update
 

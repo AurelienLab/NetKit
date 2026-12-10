@@ -14,8 +14,9 @@ internal/modules/whois       whois / RDAP : domaine, IP, ASN (v0.2.0)
 internal/modules/tlscert     certificat TLS : chaîne, validité, protocole négocié (v0.2.0)
 internal/modules/httpcheck   HTTP : chaîne de redirections, en-têtes, en-têtes de sécurité (v0.3.0, actif)
 internal/modules/ports       calcul CIDR (hors ligne) et test de ports TCP connect (v0.3.0, actif)
+internal/modules/osint       carte OSINT d'un domaine : sous-domaines, IP, ASN par sources passives (v0.4.0)
 internal/update              vérification et application des mises à jour (GitHub Releases, go-selfupdate)
-frontend/                    Svelte 5 + Vite + TS ; pages Home, DnsPropagation, Ping, DnsInspector, Whois, TlsCert, HttpCheck, Ports, Settings
+frontend/                    Svelte 5 + Vite + TS ; pages Home, DnsPropagation, Ping, DnsInspector, Whois, TlsCert, HttpCheck, Ports, OsintMap, Settings
 .github/workflows            build macOS (.app, .dmg ou .zip) et Windows (installeur NSIS, .zip) sur tag
 ```
 
@@ -74,6 +75,10 @@ CIDRInfo(input string) (ports.Info, error)                                    //
 CIDRSplit(cidr string, newPrefix int) ([]string, error)                       // au plus 1024 sous-réseaux
 PortScan(scanID, host, portSpec string, timeoutMs int) (ports.ScanReport, error) // bloque jusqu'à la fin ou l'annulation
 PortScanCancel(scanID string)
+
+// Carte OSINT v0.4.0 (passif : registres, journaux de certificats et bases publiques ; jamais la cible elle-même)
+OSINTMap(runID, domain string, opts osint.Options) (osint.Graph, error)   // bloque jusqu'à la fin ou l'annulation, 120 s max
+OSINTCancel(runID string)
 ```
 
 ## Contrat d'événements (Wails `EventsEmit` → `EventsOn` côté JS)
@@ -87,6 +92,7 @@ PortScanCancel(scanID string)
 | `update:available`  | `update.Info`                             | au démarrage si une version plus récente existe |
 | `notification`      | `{ title: string, body: string }`         | miroir de chaque notification native, pour un toast dans l'UI |
 | `ports:progress`    | `{ scanId: string, done: number, total: number, result: PortResult }` | à chaque port testé pendant un `PortScan` |
+| `osint:progress`    | `{ runId: string, stage: string, done: number, total: number, message: string }` | à chaque étape et chaque lot d'une collecte OSINT |
 
 ## Types (JSON tel que vu par le frontend ; tags `json` en camelCase)
 
@@ -157,6 +163,16 @@ type CIDRInfo = { input: string; cidr: string; version: 4 | 6; prefix: number; a
 type PortResult = { port: number; state: "open" | "closed" | "filtered"; service: string; rttMs: number }
 type ScanReport = { scanId: string; at: string; host: string; ip: string; spec: string; total: number; done: number;
   open: number; closed: number; filtered: number; results: PortResult[]; durationMs: number; cancelled: boolean }
+
+// osint
+type OSINTOptions = { sources: string[]; depth: number; resolve: boolean; maxHosts: number }
+  // sources parmi "crtsh" | "otx" | "hackertarget" | "internetdb" ; depth 1 ou 2 ; maxHosts 50..500 (0 → 200)
+type OSINTNode = { id: string; kind: "domain" | "subdomain" | "ip" | "asn" | "ns" | "mx"; label: string;
+  flagged: boolean; sources: string[]; data: Record<string, string> }
+type OSINTEdge = { from: string; to: string; kind: "sub" | "a" | "aaaa" | "cname" | "ns" | "mx" | "asn" | "hosts" }
+type OSINTSource = { name: string; status: "ok" | "error" | "skipped"; count: number; ms: number; error: string }
+type OSINTGraph = { runId: string; at: string; domain: string; nodes: OSINTNode[]; edges: OSINTEdge[];
+  sources: OSINTSource[]; durationMs: number; cancelled: boolean; truncated: boolean }
 ```
 
 ## Règles métier
@@ -288,6 +304,41 @@ Ports & sous-réseaux (`ports`)
 - Tests unitaires : parsing du `portSpec` (bornes, doublons, limite), `CIDRInfo` v4/v6 avec cas /31, /32, /128, classes et
   portées, `CIDRSplit`, scan sur 127.0.0.1 avec un listener ouvert, un port fermé et annulation.
 
+Carte OSINT (`osint`, passif : aucune connexion vers les hôtes découverts ; seules des bases publiques sont lues)
+- Entrée : un domaine (apex ou sous-domaine ; la collecte porte sur le domaine saisi et ses sous-domaines).
+  `data` des nœuds est une map texte libre, clés documentées ci-dessous, pour rester extensible sans casser le contrat.
+- Étapes, émises via `osint:progress` (`stage` parmi `sources`, `resolve`, `enrich`, `pivot`, `done`, `message` en français
+  ex. « crt.sh : 143 noms ») :
+  1. **sources** en parallèle (délai 20 s chacune, `User-Agent: NetKit/<version>`, aucune clé API) :
+     - `crtsh` : `https://crt.sh/?q=%25.<domaine>&output=json`, champ `name_value` découpé par ligne, `*.` retiré,
+       minuscules, doublons fusionnés ; `data.firstSeen` = plus ancien `not_before`.
+     - `otx` : `https://otx.alienvault.com/api/v1/indicators/domain/<domaine>/passive_dns` (`passive_dns[].hostname`,
+       `address`, `record_type`, `first`) et `/general` pour `pulse_info.count` → `data.pulses` ; `flagged` si > 0.
+     - `hackertarget` : `https://api.hackertarget.com/hostsearch/?q=<domaine>` (lignes `hôte,ip`) ; une réponse commençant
+       par `error` ou `API count exceeded` → source en `error` avec ce message.
+     - `internetdb` : pas de découverte ; utilisé à l'étape enrich.
+     Une source absente de `opts.sources` est `skipped`. Un échec de source n'arrête jamais la collecte.
+  2. **resolve** (si `opts.resolve`, défaut vrai) : A, AAAA et CNAME de chaque hôte via 1.1.1.1 (UDP, délai 3 s, repli TCP),
+     concurrence 16 ; NS et MX du domaine saisi deviennent des nœuds `ns` / `mx` reliés par `ns` / `mx` et résolus
+     aussi. Un hôte sans réponse reste un nœud `subdomain` sans arête `a`. `data.cname`, `data.ips` (liste « , »).
+     Les hôtes au-delà de `maxHosts` ne sont pas résolus et `truncated: true` (ordre : apex, puis alphabétique).
+  3. **enrich** des IP (concurrence 8) : PTR via 1.1.1.1 → `data.ptr` ; ASN via Team Cymru (`whois.OriginASN`, à exporter
+     depuis `internal/modules/whois/cymru.go`) → nœud `asn` (`id` « AS13335 », `data.name`, `data.country`, `data.rir`),
+     arête `asn`, `data.asn`/`data.asnName`/`data.prefix` sur l'IP ; si `internetdb` est activé :
+     `https://internetdb.shodan.io/<ip>` → `data.ports` (« 22, 80, 443 »), `data.hostnames`, `data.vulns` (nombre),
+     `data.tags` ; 404 = rien, pas d'erreur. Si `otx` est activé : `/api/v1/indicators/IPv4/<ip>/general` sur au plus
+     20 IP → `data.pulses`, `flagged` si > 0. Limite : 100 IP enrichies, le reste reste nu.
+  4. **pivot** (si `depth` = 2 et `hackertarget` activé) : `https://api.hackertarget.com/reverseiplookup/?q=<ip>` sur au
+     plus 10 IP (les plus partagées d'abord, c'est-à-dire reliées au plus d'hôtes) ; les domaines trouvés hors du domaine
+     saisi deviennent des nœuds `domain` reliés à l'IP par `hosts` (50 par IP max, `data.pivot: "reverse-ip"`), non résolus.
+- Identifiants : nœud hôte = nom en minuscules sans point final ; IP = adresse texte ; ASN = « AS<n> ». `sources` d'un
+  nœud = noms des sources qui l'ont cité (`dns` pour ce qui vient de la résolution). Les arêtes sont dédoublonnées.
+  Le domaine saisi est l'unique nœud `domain` de niveau 0 ; chaque sous-domaine est relié à lui par `sub` (directement,
+  sans hiérarchie intermédiaire). `flagged` sur un hôte ou une IP selon OTX ; jamais inventé.
+- Délai global 120 s ; `OSINTCancel` rend le graphe partiel avec `cancelled: true`. Un `runID` déjà actif → erreur.
+  Tests unitaires avec `httptest` pour chaque parseur (crt.sh, OTX, HackerTarget, InternetDB) et un serveur DNS local
+  pour la résolution ; aucun test ne touche le réseau.
+
 Fenêtre
 - 1280×860 par défaut, min 960×640, titre « NetKit ». À la fermeture, si `Manager.ActiveCount() > 0`, boîte de
   dialogue native « Des surveillances sont en cours. Quitter quand même ? » ; annuler garde la fenêtre.
@@ -300,8 +351,8 @@ Fenêtre
   Police Inter pour l'interface, JetBrains Mono pour toute donnée réseau, via des piles de polices système
   (`Inter, system-ui, sans-serif` et `"JetBrains Mono", ui-monospace, Menlo, Consolas, monospace`) : aucun téléchargement ni appel réseau au runtime.
 - Structure : barre latérale à gauche (logo, navigation Accueil / Propagation DNS / Ping & traceroute /
-  Inspecteur DNS / Whois & RDAP / Certificat TLS / HTTP & redirections / Ports & sous-réseaux / Réglages, section
-  « Autres outils » grisée « bientôt » pour Carte OSINT, badge « N surveillances actives »), contenu à droite.
+  Inspecteur DNS / Whois & RDAP / Certificat TLS / HTTP & redirections / Ports & sous-réseaux / Carte OSINT / Réglages ;
+  la section « Autres outils » disparaît quand elle est vide ; badge « N surveillances actives »), contenu à droite.
 - Pages : `Home` (moniteurs en cours sous forme de cartes, catalogue, journal des dernières exécutions en
   mémoire), `DnsPropagation` (formulaire, 4 compteurs, tableau des résolveurs, courbe de convergence SVG),
   `Ping` (formulaire, 5 compteurs, graphe de latence SVG des 120 derniers paquets, bandeau « ICMP indisponible,
@@ -333,8 +384,27 @@ Fenêtre
   compteurs ouverts / fermés / filtrés, tableau trié ouverts d'abord avec service et temps, filtre « ouverts seulement ».
   `PageName` ajoute `http`, `ports`. Historique de session et journal comme en v0.2.0 (`app.reports.http`,
   `app.reports.ports` pour les scans ; le calcul CIDR n'est pas journalisé).
+- Page v0.4.0 `OsintMap`, d'après la maquette « Carte OSINT » : badge « Mode passif » dans l'en-tête ; formulaire
+  (domaine, cases Sources crt.sh / OTX / HackerTarget / InternetDB toutes cochées par défaut, Profondeur « 1 pivot » /
+  « 2 pivots », interrupteur « Résoudre en DNS », bouton « Cartographier » qui devient « Annuler ») ; pendant la collecte,
+  ligne d'étape et barre alimentées par `osint:progress` ; puis bandeau « N nœuds · M relations · K sources ·
+  collecte terminée en T s », chips d'état par source (ok vert avec compte, erreur rouge avec message au survol, ignorée
+  grise), compteurs sous-domaines / IP / ASN / signalés. Deux vues par onglets : **Carte**, un SVG plein panneau avec
+  une disposition par forces écrite en TypeScript (aucune dépendance ; répulsion, ressorts sur les arêtes, gravité
+  vers le centre, 300 itérations puis animation `requestAnimationFrame` jusqu'au repos), zoom à la molette, déplacement
+  par glisser du fond, glisser des nœuds, couleurs par `kind` (domaine accent, sous-domaine texte, IP info, ASN
+  avertissement, NS/MX atténué, anneau rouge si `flagged`), étiquettes masquées au-delà de 150 nœuds sauf au survol,
+  légende, clic sur un nœud → panneau latéral droit « Faits et sources » (type, label, `data` en fiche clé/valeur avec
+  libellés français, chips des sources, arêtes voisines cliquables) avec boutons de pivot « Inspecter DNS », « Whois »,
+  « Certificat TLS » qui préremplissent la page cible et y naviguent (`app.prefill`, consommé au montage de ces pages) ;
+  **Liste**, tableau des hôtes (hôte, IP, CNAME, ASN, sources, signalé) avec filtre texte et tri par colonne. Exports
+  par copie : « Rapport Markdown » (titre, résumé, tableau des hôtes, tableau des IP avec ASN et ports, sources),
+  « GraphML » (nœuds avec `kind`/`label`/`flagged`, arêtes avec `kind`), « JSON ». Historique de session et journal
+  comme les autres outils (`app.reports.osint`, résumé « 37 hôtes · 12 IP · 4 ASN · 2 signalés »).
+  `PageName` ajoute `osint`.
 - `frontend/src/lib/api.ts` encapsule les bindings `../wailsjs/go/main/App` et `../wailsjs/runtime`. Quand
   `window.go` est absent (page ouverte dans un navigateur via `npm run dev`), il bascule sur un mock qui simule
   une propagation et un ping, et renvoie des rapports plausibles pour l'inspecteur DNS, le whois, le TLS, l'analyse
-  HTTP et le scan de ports (avec progression simulée), pour pouvoir développer et vérifier l'UI sans Wails.
+  HTTP, le scan de ports et la collecte OSINT (avec progression simulée et un graphe d'une quarantaine de nœuds),
+  pour pouvoir développer et vérifier l'UI sans Wails.
 - Un toast en bas à droite affiche chaque événement `notification`.

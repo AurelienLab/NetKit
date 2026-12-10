@@ -54,6 +54,14 @@ export function ListMonitors() {
   return window['go']['main']['App']['ListMonitors']();
 }
 
+export function OSINTCancel(arg1) {
+  return window['go']['main']['App']['OSINTCancel'](arg1);
+}
+
+export function OSINTMap(arg1, arg2, arg3) {
+  return window['go']['main']['App']['OSINTMap'](arg1, arg2, arg3);
+}
+
 export function PingStart(arg1, arg2, arg3, arg4) {
   return window['go']['main']['App']['PingStart'](arg1, arg2, arg3, arg4);
 }

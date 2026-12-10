@@ -1,0 +1,8 @@
+{"passive_dns":[
+  {"address":"192.0.2.10","first":"2020-05-04T12:00:00","last":"2024-10-01T12:00:00","hostname":"www.netkit.test","record_type":"A","indicator_link":"/indicator/hostname/www.netkit.test","flag_url":"","flag_title":"","asset_type":"hostname","asn":"AS64500 TESTNET-ONE"},
+  {"address":"www.netkit.test","first":"2021-02-03T12:00:00","last":"2024-10-01T12:00:00","hostname":"api.netkit.test","record_type":"CNAME","indicator_link":"/indicator/hostname/api.netkit.test","flag_url":"","flag_title":"","asset_type":"hostname","asn":null},
+  {"address":"192.0.2.20","first":"2019-01-02T08:00:00","last":"2020-01-02T08:00:00","hostname":"dev.netkit.test","record_type":"A","indicator_link":"/indicator/hostname/dev.netkit.test","flag_url":"","flag_title":"","asset_type":"hostname","asn":"AS64500 TESTNET-ONE"},
+  {"address":"edge.cdn.example","first":"2022-02-03T12:00:00","last":"2024-10-01T12:00:00","hostname":"static.netkit.test","record_type":"CNAME","indicator_link":"","flag_url":"","flag_title":"","asset_type":"hostname","asn":null},
+  {"address":"203.0.113.9","first":"2022-02-03T12:00:00","last":"2024-10-01T12:00:00","hostname":"foo.other.test","record_type":"A","indicator_link":"","flag_url":"","flag_title":"","asset_type":"hostname","asn":null},
+  {"address":"NXDOMAIN","first":"2022-02-03T12:00:00","last":"2024-10-01T12:00:00","hostname":"old.netkit.test","record_type":"A","indicator_link":"","flag_url":"","flag_title":"","asset_type":"hostname","asn":null}
+],"count":6}

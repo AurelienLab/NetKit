@@ -82,6 +82,8 @@ export type PingStatsEvent = { monitorId: string; stats: PingStats }
 export type NotificationEvent = { title: string; body: string }
 /** One port tested during a PortScan, in completion order. */
 export type PortsProgressEvent = { scanId: string; done: number; total: number; result: PortResult }
+/** Each stage and each batch of an OSINT collection; `message` is in French. */
+export type OsintProgressEvent = { runId: string; stage: OSINTStage; done: number; total: number; message: string }
 
 export type EventMap = {
   'monitors:changed': MonitorInfo[]
@@ -91,6 +93,7 @@ export type EventMap = {
   'update:available': UpdateInfo
   notification: NotificationEvent
   'ports:progress': PortsProgressEvent
+  'osint:progress': OsintProgressEvent
 }
 
 export type EventName = keyof EventMap
@@ -305,4 +308,62 @@ export type ScanReport = {
   cancelled: boolean
 }
 
-export type PageName = 'home' | 'dns' | 'ping' | 'dnsinspect' | 'whois' | 'tls' | 'http' | 'ports' | 'settings'
+// osint
+
+export type OSINTSourceName = 'crtsh' | 'otx' | 'hackertarget' | 'internetdb'
+
+export type OSINTOptions = {
+  /** Among "crtsh" | "otx" | "hackertarget" | "internetdb". */
+  sources: string[]
+  /** 1 or 2. */
+  depth: number
+  resolve: boolean
+  /** 50..500 (0 → 200). */
+  maxHosts: number
+}
+
+export type OSINTStage = 'sources' | 'resolve' | 'enrich' | 'pivot' | 'done'
+
+export type OSINTNodeKind = 'domain' | 'subdomain' | 'ip' | 'asn' | 'ns' | 'mx'
+
+export type OSINTNode = {
+  /** Host: lower-case name; IP: address; ASN: "AS<n>". */
+  id: string
+  kind: OSINTNodeKind
+  label: string
+  flagged: boolean
+  /** Names of the sources that cited the node ("dns" for resolution). */
+  sources: string[]
+  /** Free-form facts, keys documented in docs/ARCHITECTURE.md. */
+  data: Record<string, string>
+}
+
+export type OSINTEdgeKind = 'sub' | 'a' | 'aaaa' | 'cname' | 'ns' | 'mx' | 'asn' | 'hosts'
+
+export type OSINTEdge = { from: string; to: string; kind: OSINTEdgeKind }
+
+export type OSINTSource = { name: string; status: 'ok' | 'error' | 'skipped'; count: number; ms: number; error: string }
+
+export type OSINTGraph = {
+  runId: string
+  at: string
+  domain: string
+  nodes: OSINTNode[]
+  edges: OSINTEdge[]
+  sources: OSINTSource[]
+  durationMs: number
+  cancelled: boolean
+  truncated: boolean
+}
+
+export type PageName =
+  | 'home'
+  | 'dns'
+  | 'ping'
+  | 'dnsinspect'
+  | 'whois'
+  | 'tls'
+  | 'http'
+  | 'ports'
+  | 'osint'
+  | 'settings'

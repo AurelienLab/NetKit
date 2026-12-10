@@ -110,8 +110,39 @@ func parseCymruASName(line string) (string, error) {
 	return strings.TrimSpace(trailingCC.ReplaceAllString(f[4], "")), nil
 }
 
+// txtFunc looks up the TXT records of a name.
+type txtFunc func(ctx context.Context, name string) ([]string, error)
+
+// originTXT is the TXT lookup used by OriginASN; tests replace it.
+var originTXT txtFunc = func(ctx context.Context, name string) ([]string, error) {
+	return lookupTXT(ctx, cymruServer, name)
+}
+
+// OriginASN returns the origin ASN of an IP via Team Cymru DNS (asn 0 when unknown).
+// A missing AS name is not an error: name is then empty.
+func OriginASN(ctx context.Context, ip netip.Addr) (asn int, name, prefix, country, rir string, err error) {
+	o, err := lookupCymruOrigin(ctx, originTXT, ip.Unmap())
+	if err != nil {
+		return 0, "", "", "", "", err
+	}
+	if o.asn > 0 {
+		if n, nerr := lookupCymruASName(ctx, originTXT, o.asn); nerr == nil {
+			name = n
+		}
+	}
+	return o.asn, name, o.prefix, o.country, o.rir, nil
+}
+
 func (c *Client) cymruOrigin(ctx context.Context, ip netip.Addr) (cymruOrigin, error) {
-	txt, err := c.txt(ctx, cymruOriginName(ip))
+	return lookupCymruOrigin(ctx, c.txt, ip)
+}
+
+func (c *Client) cymruASName(ctx context.Context, asn int) (string, error) {
+	return lookupCymruASName(ctx, c.txt, asn)
+}
+
+func lookupCymruOrigin(ctx context.Context, txtLookup txtFunc, ip netip.Addr) (cymruOrigin, error) {
+	txt, err := txtLookup(ctx, cymruOriginName(ip))
 	if err != nil {
 		return cymruOrigin{}, err
 	}
@@ -137,8 +168,8 @@ func (c *Client) cymruOrigin(ctx context.Context, ip netip.Addr) (cymruOrigin, e
 	return best, nil
 }
 
-func (c *Client) cymruASName(ctx context.Context, asn int) (string, error) {
-	txt, err := c.txt(ctx, fmt.Sprintf("AS%d.asn.cymru.com", asn))
+func lookupCymruASName(ctx context.Context, txtLookup txtFunc, asn int) (string, error) {
+	txt, err := txtLookup(ctx, fmt.Sprintf("AS%d.asn.cymru.com", asn))
 	if err != nil {
 		return "", err
 	}

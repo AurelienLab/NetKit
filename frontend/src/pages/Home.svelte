@@ -16,7 +16,7 @@
   const pageOf = (m: MonitorInfo): PageName => (m.kind === 'dnsprop' ? 'dns' : 'ping')
   const kindLabel = (k: MonitorInfo['kind']) => (k === 'dnsprop' ? 'Propagation DNS' : 'Ping')
 
-  const catalog: { page?: PageName; title: string; desc: string; icon: string }[] = [
+  const catalog: { page: PageName; title: string; desc: string; icon: string }[] = [
     {
       page: 'dns',
       title: 'Propagation DNS',
@@ -59,7 +59,12 @@
       desc: 'Calcul et découpage CIDR hors ligne, test de ports TCP.',
       icon: 'ports',
     },
-    { title: 'Carte OSINT', desc: 'Sources passives autour d’un domaine.', icon: 'map' },
+    {
+      page: 'osint',
+      title: 'Carte OSINT',
+      desc: 'Sous-domaines, IP et ASN d’un domaine, depuis des sources passives et gratuites.',
+      icon: 'map',
+    },
   ]
 
   const active = $derived(activeCount())
@@ -72,6 +77,7 @@
     tls: 'Certificat TLS',
     http: 'HTTP & redirections',
     ports: 'Test de ports',
+    osint: 'Carte OSINT',
     app: 'NetKit',
   }
 </script>
@@ -129,25 +135,14 @@
     </div>
     <div class="catalog">
       {#each catalog as tool (tool.title)}
-        {#if tool.page}
-          {@const page = tool.page}
-          <button class="tool" onclick={() => navigate(page)}>
-            <span class="tool-icon"><Icon name={tool.icon} size={20} /></span>
-            <span class="grow">
-              <span class="tool-title">{tool.title}</span>
-              <span class="tool-desc">{tool.desc}</span>
-            </span>
-            <Icon name="chevron" size={16} />
-          </button>
-        {:else}
-          <div class="tool disabled" aria-disabled="true">
-            <span class="tool-icon"><Icon name={tool.icon} size={20} /></span>
-            <span class="grow">
-              <span class="tool-title">{tool.title} <span class="soon">bientôt</span></span>
-              <span class="tool-desc">{tool.desc}</span>
-            </span>
-          </div>
-        {/if}
+        <button class="tool" onclick={() => navigate(tool.page)}>
+          <span class="tool-icon"><Icon name={tool.icon} size={20} /></span>
+          <span class="grow">
+            <span class="tool-title">{tool.title}</span>
+            <span class="tool-desc">{tool.desc}</span>
+          </span>
+          <Icon name="chevron" size={16} />
+        </button>
       {/each}
     </div>
   </section>
@@ -267,7 +262,7 @@
     border-radius: var(--radius);
     cursor: pointer;
   }
-  button.tool:hover {
+  .tool:hover {
     border-color: #36445a;
     background: #19212b;
   }
@@ -290,25 +285,5 @@
     margin-top: 2px;
     font-size: 12.5px;
     color: var(--muted);
-  }
-  .tool.disabled {
-    cursor: default;
-    background: transparent;
-    border-style: dashed;
-  }
-  .tool.disabled .tool-icon {
-    background: #1a222c;
-    color: var(--muted);
-  }
-  .tool.disabled .tool-title {
-    color: var(--muted);
-  }
-  .soon {
-    margin-left: 6px;
-    font-size: 11px;
-    font-weight: 400;
-    padding: 1px 6px;
-    border: 1px solid var(--border);
-    border-radius: 4px;
   }
 </style>

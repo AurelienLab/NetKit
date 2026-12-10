@@ -3,7 +3,9 @@
 Boîte à outils réseau et OSINT personnelle, en application de bureau pour macOS et Windows.
 Elle regroupe des outils du quotidien : propagation DNS multi-résolveurs, ping ICMP ou TCP, inspecteur DNS,
 whois / RDAP (domaine, IP, ASN), certificat TLS, chaîne de redirections HTTP avec en-têtes de sécurité, calcul de
-sous-réseaux et test de ports TCP. Une carte OSINT suivra.
+sous-réseaux, test de ports TCP, et une carte OSINT d'un domaine (sous-domaines, IP, ASN) construite à partir de
+sources passives et gratuites : journaux de transparence des certificats (crt.sh), AlienVault OTX, HackerTarget,
+Shodan InternetDB, DNS et Team Cymru. La carte ne contacte jamais les hôtes découverts.
 
 Les outils actifs (HTTP, test de ports) n'ouvrent des connexions vers une cible que sur votre action, en TCP connect,
 sans paquet brut ni donnée envoyée. Ne testez que des hôtes que vous administrez ou êtes autorisé à sonder.
@@ -82,7 +84,7 @@ du frontend à chaque push et pull request.
 
 ```
 main.go, app.go        point d'entrée Wails et façade exposée au frontend
-internal/              cœur, configuration, modules (dnsprop, ping, dnsinspect, whois, tlscert, httpcheck, ports), mise à jour
+internal/              cœur, configuration, modules (dnsprop, ping, dnsinspect, whois, tlscert, httpcheck, ports, osint), mise à jour
 frontend/              interface Svelte 5 + Vite + TypeScript
 build/                 ressources de packaging (icône, Info.plist, installeur NSIS)
 .github/workflows/     CI et release

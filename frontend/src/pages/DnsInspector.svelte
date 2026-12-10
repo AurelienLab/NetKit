@@ -3,14 +3,15 @@
   import Icon from '../lib/Icon.svelte'
   import ReportHistory from '../lib/ReportHistory.svelte'
   import { api, errorMessage } from '../lib/api'
-  import { app, copyText, currentReport, recordReport, toast } from '../lib/state.svelte'
+  import { app, copyText, currentReport, recordReport, takePrefill, toast } from '../lib/state.svelte'
   import { ms, num, time } from '../lib/format'
   import type { DNSRecord, DNSReport, DNSTypeResult, DNSTypeStatus, Resolver } from '../lib/types'
 
   const TYPES = ['A', 'AAAA', 'CNAME', 'MX', 'NS', 'TXT', 'SOA', 'CAA', 'DMARC']
   const DEFAULT_RESOLVER = '1.1.1.1'
 
-  let domain = $state('')
+  // A pivot from another tool prefills the input once, without running the query.
+  let domain = $state(takePrefill('dnsinspect'))
   let resolverAddr = $state(DEFAULT_RESOLVER)
   let resolvers = $state<Resolver[]>([])
   let busy = $state(false)

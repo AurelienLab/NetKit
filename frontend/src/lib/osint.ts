@@ -1,0 +1,213 @@
+// OSINT map helpers shared by the page and the graph: French labels, colours, host rows and exports.
+
+import type { OSINTEdge, OSINTGraph, OSINTNode, OSINTNodeKind } from './types'
+
+export const KIND_LABEL: Record<OSINTNodeKind, string> = {
+  domain: 'Domaine',
+  subdomain: 'Sous-domaine',
+  ip: 'Adresse IP',
+  asn: 'ASN',
+  ns: 'Serveur de noms',
+  mx: 'Serveur de messagerie',
+}
+
+/** Node colours per kind (theme variables, usable in SVG fill). */
+export const KIND_COLOR: Record<OSINTNodeKind, string> = {
+  domain: 'var(--accent)',
+  subdomain: 'var(--text)',
+  ip: 'var(--info)',
+  asn: 'var(--warning)',
+  ns: 'var(--muted)',
+  mx: 'var(--muted)',
+}
+
+export const NODE_RADIUS: Record<OSINTNodeKind, number> = { domain: 14, asn: 11, ip: 8, subdomain: 6, ns: 6, mx: 6 }
+
+export const EDGE_LABEL: Record<OSINTEdge['kind'], string> = {
+  sub: 'sous-domaine',
+  a: 'A',
+  aaaa: 'AAAA',
+  cname: 'CNAME',
+  ns: 'NS',
+  mx: 'MX',
+  asn: 'ASN',
+  hosts: 'héberge',
+}
+
+export const SOURCE_LABEL: Record<string, string> = {
+  crtsh: 'crt.sh',
+  otx: 'OTX',
+  hackertarget: 'HackerTarget',
+  internetdb: 'InternetDB',
+  dns: 'DNS',
+}
+export const sourceLabel = (name: string) => SOURCE_LABEL[name] ?? name
+
+/** Documented `data` keys, in display order. */
+export const DATA_LABEL: Record<string, string> = {
+  firstSeen: 'Première observation',
+  pulses: 'Pulses OTX',
+  cname: 'CNAME',
+  ips: 'Adresses',
+  ptr: 'PTR',
+  asn: 'ASN',
+  asnName: 'Opérateur',
+  prefix: 'Préfixe',
+  ports: 'Ports (InternetDB)',
+  hostnames: 'Noms (InternetDB)',
+  vulns: 'Vulnérabilités (InternetDB)',
+  tags: 'Tags',
+  name: 'Nom',
+  country: 'Pays',
+  rir: 'Registre',
+  pivot: 'Pivot',
+}
+
+/** Keys whose values are prose rather than network data (not set in mono). */
+export const PLAIN_KEYS = new Set(['firstSeen', 'pulses', 'asnName', 'tags', 'name', 'country', 'rir', 'pivot', 'vulns'])
+
+/** `data` entries of a node, documented keys first, empty values dropped. */
+export function dataEntries(n: OSINTNode): { key: string; label: string; value: string }[] {
+  const keys = Object.keys(n.data).filter((k) => n.data[k] !== '')
+  const known = Object.keys(DATA_LABEL)
+  keys.sort((a, b) => {
+    const ia = known.indexOf(a)
+    const ib = known.indexOf(b)
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || a.localeCompare(b)
+  })
+  return keys.map((key) => ({ key, label: DATA_LABEL[key] ?? key, value: n.data[key] }))
+}
+
+export const isHostKind = (k: OSINTNodeKind) => k === 'domain' || k === 'subdomain' || k === 'ns' || k === 'mx'
+
+export type GraphCounts = { hosts: number; subdomains: number; ips: number; asns: number; flagged: number }
+
+export function graphCounts(g: OSINTGraph): GraphCounts {
+  const c: GraphCounts = { hosts: 0, subdomains: 0, ips: 0, asns: 0, flagged: 0 }
+  for (const n of g.nodes) {
+    if (n.kind === 'subdomain') c.subdomains++
+    if (n.kind === 'subdomain' || n.id === g.domain) c.hosts++
+    if (n.kind === 'ip') c.ips++
+    if (n.kind === 'asn') c.asns++
+    if (n.flagged) c.flagged++
+  }
+  return c
+}
+
+export type HostRow = {
+  id: string
+  host: string
+  kind: OSINTNodeKind
+  ips: string[]
+  cname: string
+  asns: string[]
+  sources: string[]
+  flagged: boolean
+}
+
+/** One row per host node (domain, subdomain, NS, MX): addresses from A / AAAA links, ASN from those addresses. */
+export function hostRows(g: OSINTGraph): HostRow[] {
+  const byId = new Map(g.nodes.map((n) => [n.id, n]))
+  const ipsOf = new Map<string, string[]>()
+  for (const e of g.edges) {
+    if (e.kind !== 'a' && e.kind !== 'aaaa') continue
+    const list = ipsOf.get(e.from) ?? []
+    if (!list.includes(e.to)) list.push(e.to)
+    ipsOf.set(e.from, list)
+  }
+  return g.nodes
+    .filter((n) => isHostKind(n.kind))
+    .map((n) => {
+      const ips = ipsOf.get(n.id) ?? (n.data.ips ? n.data.ips.split(/,\s*/) : [])
+      const asns = [...new Set(ips.map((ip) => byId.get(ip)?.data.asn ?? '').filter(Boolean))]
+      return {
+        id: n.id,
+        host: n.label,
+        kind: n.kind,
+        ips,
+        cname: n.data.cname ?? '',
+        asns,
+        sources: n.sources,
+        flagged: n.flagged,
+      }
+    })
+}
+
+/* ---------- Exports ---------- */
+
+const mdCell = (s: string) => (s || '–').replace(/\|/g, '\\|').replace(/\n/g, ' ')
+
+export function toMarkdown(g: OSINTGraph): string {
+  const c = graphCounts(g)
+  const at = new Date(g.at).toLocaleString('fr-FR')
+  const out: string[] = [
+    `# Carte OSINT : ${g.domain}`,
+    '',
+    `Collecte passive du ${at}, ${(g.durationMs / 1000).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} s` +
+      `${g.cancelled ? ' (annulée, résultat partiel)' : ''}${g.truncated ? ' (tronquée)' : ''}.`,
+    '',
+    '## Résumé',
+    '',
+    `- Nœuds : ${g.nodes.length}, relations : ${g.edges.length}`,
+    `- Sous-domaines : ${c.subdomains}`,
+    `- Adresses IP : ${c.ips}`,
+    `- ASN : ${c.asns}`,
+    `- Signalés (OTX) : ${c.flagged}`,
+    '',
+    '## Hôtes',
+    '',
+    '| Hôte | IP | CNAME | ASN | Sources | Signalé |',
+    '| --- | --- | --- | --- | --- | --- |',
+  ]
+  for (const r of hostRows(g)) {
+    out.push(
+      `| ${mdCell(r.host)} | ${mdCell(r.ips.join(', '))} | ${mdCell(r.cname)} | ${mdCell(r.asns.join(', '))} | ` +
+        `${mdCell(r.sources.map(sourceLabel).join(', '))} | ${r.flagged ? 'oui' : ''} |`,
+    )
+  }
+  out.push('', '## Adresses IP', '', '| IP | ASN | Opérateur | Ports | PTR | Signalé |', '| --- | --- | --- | --- | --- | --- |')
+  for (const n of g.nodes.filter((x) => x.kind === 'ip')) {
+    const d = n.data
+    out.push(
+      `| ${mdCell(n.label)} | ${mdCell(d.asn ?? '')} | ${mdCell(d.asnName ?? '')} | ${mdCell(d.ports ?? '')} | ` +
+        `${mdCell(d.ptr ?? '')} | ${n.flagged ? 'oui' : ''} |`,
+    )
+  }
+  out.push('', '## Sources', '', '| Source | État | Résultats | Durée | Erreur |', '| --- | --- | --- | --- | --- |')
+  const status = { ok: 'ok', error: 'erreur', skipped: 'ignorée' }
+  for (const s of g.sources) {
+    out.push(
+      `| ${sourceLabel(s.name)} | ${status[s.status]} | ${s.status === 'skipped' ? '–' : s.count} | ` +
+        `${s.status === 'skipped' ? '–' : `${s.ms} ms`} | ${mdCell(s.error)} |`,
+    )
+  }
+  return out.join('\n') + '\n'
+}
+
+const xml = (s: string) =>
+  s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;')
+
+export function toGraphML(g: OSINTGraph): string {
+  const out = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<graphml xmlns="http://graphml.graphdrawing.org/xmlns">',
+    '  <key id="kind" for="node" attr.name="kind" attr.type="string"/>',
+    '  <key id="label" for="node" attr.name="label" attr.type="string"/>',
+    '  <key id="flagged" for="node" attr.name="flagged" attr.type="boolean"/>',
+    '  <key id="ekind" for="edge" attr.name="kind" attr.type="string"/>',
+    `  <graph id="${xml(g.domain)}" edgedefault="directed">`,
+  ]
+  for (const n of g.nodes) {
+    out.push(
+      `    <node id="${xml(n.id)}"><data key="kind">${n.kind}</data><data key="label">${xml(n.label)}</data>` +
+        `<data key="flagged">${n.flagged}</data></node>`,
+    )
+  }
+  g.edges.forEach((e, i) => {
+    out.push(`    <edge id="e${i}" source="${xml(e.from)}" target="${xml(e.to)}"><data key="ekind">${e.kind}</data></edge>`)
+  })
+  out.push('  </graph>', '</graphml>')
+  return out.join('\n') + '\n'
+}
+
+export const toJSON = (g: OSINTGraph) => JSON.stringify(g, null, 2) + '\n'

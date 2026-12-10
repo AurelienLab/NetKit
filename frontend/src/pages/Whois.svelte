@@ -2,11 +2,12 @@
   import Icon from '../lib/Icon.svelte'
   import ReportHistory from '../lib/ReportHistory.svelte'
   import { api, errorMessage, openURL } from '../lib/api'
-  import { app, copyText, currentReport, recordReport, toast } from '../lib/state.svelte'
+  import { app, copyText, currentReport, recordReport, takePrefill, toast } from '../lib/state.svelte'
   import { age, day, daysUntil, num, relDays, time } from '../lib/format'
   import type { WhoisKind } from '../lib/types'
 
-  let query = $state('')
+  // A pivot from another tool prefills the input once, without running the query.
+  let query = $state(takePrefill('whois'))
   let busy = $state(false)
   let formError = $state('')
 

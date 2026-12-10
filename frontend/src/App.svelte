@@ -13,6 +13,7 @@
   import TlsCert from './pages/TlsCert.svelte'
   import HttpCheck from './pages/HttpCheck.svelte'
   import Ports from './pages/Ports.svelte'
+  import OsintMap from './pages/OsintMap.svelte'
   import Settings from './pages/Settings.svelte'
 
   const nav: { page: PageName; label: string; icon: string }[] = [
@@ -24,10 +25,9 @@
     { page: 'tls', label: 'Certificat TLS', icon: 'lock' },
     { page: 'http', label: 'HTTP & redirections', icon: 'redirect' },
     { page: 'ports', label: 'Ports & sous-réseaux', icon: 'ports' },
+    { page: 'osint', label: 'Carte OSINT', icon: 'map' },
     { page: 'settings', label: 'Réglages', icon: 'settings' },
   ]
-
-  const upcoming = [{ label: 'Carte OSINT', icon: 'map' }]
 
   const active = $derived(activeCount())
 
@@ -81,16 +81,6 @@
       </ul>
     </nav>
 
-    <div class="section-title" id="upcoming-title">Autres outils <span class="soon">bientôt</span></div>
-    <ul class="upcoming" aria-labelledby="upcoming-title">
-      {#each upcoming as tool (tool.label)}
-        <li>
-          <Icon name={tool.icon} size={16} />
-          <span class="grow ellipsis">{tool.label}</span>
-        </li>
-      {/each}
-    </ul>
-
     <div class="sidebar-foot">
       <button class="active-badge" class:on={active > 0} onclick={() => navigate('home')}>
         <span class="pulse" aria-hidden="true"></span>
@@ -121,6 +111,8 @@
       <HttpCheck />
     {:else if app.page === 'ports'}
       <Ports />
+    {:else if app.page === 'osint'}
+      <OsintMap />
     {:else}
       <Settings />
     {/if}
@@ -213,42 +205,6 @@
     height: 8px;
     border-radius: 50%;
     background: var(--info);
-  }
-
-  .ellipsis {
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .section-title {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin: 18px 10px 6px;
-    font-size: 12px;
-    font-weight: 500;
-    color: var(--muted);
-  }
-
-  .upcoming li {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    height: 32px;
-    padding: 0 10px;
-    color: var(--muted);
-    font-size: 13px;
-    cursor: default;
-  }
-  .upcoming li :global(.icon) {
-    opacity: 0.6;
-  }
-  .soon {
-    font-size: 11px;
-    padding: 1px 6px;
-    border: 1px solid var(--border);
-    border-radius: 4px;
-    color: var(--muted);
   }
 
   .sidebar-foot {

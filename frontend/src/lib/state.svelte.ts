@@ -2,12 +2,16 @@
 
 import { api, clipboardSet, events, errorMessage } from './api'
 import { daysUntil, num } from './format'
+import { graphCounts } from './osint'
 import type {
   DNSReport,
   DNSRun,
   HTTPOptions,
   HTTPReport,
   MonitorInfo,
+  OSINTGraph,
+  OSINTOptions,
+  OSINTStage,
   Packet,
   PageName,
   PingStats,
@@ -29,17 +33,35 @@ export type Toast = { id: number; title: string; body: string; kind: ToastKind }
 /** One point of the convergence curve of a DNS monitor. */
 export type ConvergencePoint = { at: string; upToDate: number; total: number }
 
-export type LogKind = 'dnsprop' | 'ping' | 'dnsinspect' | 'whois' | 'tls' | 'http' | 'ports' | 'app'
+export type LogKind = 'dnsprop' | 'ping' | 'dnsinspect' | 'whois' | 'tls' | 'http' | 'ports' | 'osint' | 'app'
 export type LogEntry = { id: number; at: string; kind: LogKind; label: string; summary: string }
 
 /** HTTP report with the options it was run with (for the curl equivalent). */
 export type HTTPRun = HTTPReport & { options: HTTPOptions }
 
 /** One-off tools whose reports are kept for the session. */
-export type ReportMap = { dnsinspect: DNSReport; whois: WhoisReport; tls: TLSReport; http: HTTPRun; ports: ScanReport }
+export type ReportMap = {
+  dnsinspect: DNSReport
+  whois: WhoisReport
+  tls: TLSReport
+  http: HTTPRun
+  ports: ScanReport
+  osint: OSINTGraph
+}
 
 /** Port scan in progress, fed by `ports:progress`. */
 export type ScanState = { id: string; host: string; done: number; total: number; results: PortResult[] }
+/** OSINT collection in progress, fed by `osint:progress`; stage is '' until the first event. */
+export type OsintRunState = {
+  runId: string
+  domain: string
+  stage: OSINTStage | ''
+  done: number
+  total: number
+  message: string
+}
+/** Value handed to a tool page by a pivot, read once when the page mounts. */
+export type Prefill = { dnsinspect?: string; whois?: string; tls?: string }
 export type ReportTool = keyof ReportMap
 export type ReportItem<T> = { id: number; at: string; label: string; summary: string; report: T }
 /** Report shown on the page (id of a history item) and the last MAX_REPORTS reports, newest first. */
@@ -67,9 +89,13 @@ export const app = $state({
     tls: { currentId: 0, history: [] } as ReportSlot<TLSReport>,
     http: { currentId: 0, history: [] } as ReportSlot<HTTPRun>,
     ports: { currentId: 0, history: [] } as ReportSlot<ScanReport>,
+    osint: { currentId: 0, history: [] } as ReportSlot<OSINTGraph>,
   },
   /** Port scan in progress (one at a time), null otherwise. */
   scan: null as ScanState | null,
+  /** OSINT collection in progress (one at a time), null otherwise. */
+  osint: null as OsintRunState | null,
+  prefill: {} as Prefill,
 })
 
 export function activeCount(): number {
@@ -155,12 +181,21 @@ export function portsSummary(r: ScanReport): string {
   return r.cancelled ? `${s} · annulé` : s
 }
 
+export function osintSummary(g: OSINTGraph): string {
+  const c = graphCounts(g)
+  const parts = [`${num(c.hosts)} hôte${c.hosts > 1 ? 's' : ''}`, `${num(c.ips)} IP`, `${num(c.asns)} ASN`]
+  if (c.flagged) parts.push(`${num(c.flagged)} signalé${c.flagged > 1 ? 's' : ''}`)
+  if (g.cancelled) parts.push('annulé')
+  return parts.join(' · ')
+}
+
 const reportMeta: { [K in ReportTool]: { label: (r: ReportMap[K]) => string; summary: (r: ReportMap[K]) => string } } = {
   dnsinspect: { label: (r) => r.domain, summary: dnsSummary },
   whois: { label: (r) => r.query, summary: whoisSummary },
   tls: { label: (r) => `${r.host}:${r.port}`, summary: tlsSummary },
   http: { label: (r) => r.url, summary: httpSummary },
   ports: { label: (r) => r.host, summary: portsSummary },
+  osint: { label: (r) => r.domain, summary: osintSummary },
 }
 
 let reportSeq = 0
@@ -231,6 +266,47 @@ export async function cancelScan() {
   }
 }
 
+/* ---------- OSINT map ---------- */
+
+/** Runs a passive collection; lives in state so that leaving the page does not lose it. Returns the error or ''. */
+export async function startOsint(domain: string, opts: OSINTOptions): Promise<string> {
+  if (app.osint) return 'une collecte est déjà en cours'
+  const runId = crypto.randomUUID()
+  app.osint = { runId, domain, stage: '', done: 0, total: 0, message: '' }
+  try {
+    recordReport('osint', await api.OSINTMap(runId, domain, opts))
+    return ''
+  } catch (e) {
+    return errorMessage(e)
+  } finally {
+    if (app.osint?.runId === runId) app.osint = null
+  }
+}
+
+export async function cancelOsint() {
+  if (!app.osint) return
+  try {
+    await api.OSINTCancel(app.osint.runId)
+  } catch (e) {
+    toast('Annulation impossible', errorMessage(e), 'error')
+  }
+}
+
+/* ---------- Pivots between tools ---------- */
+
+/** Opens a tool page with its input prefilled (the page does not run the query by itself). */
+export function pivotTo(page: keyof Prefill, value: string) {
+  app.prefill[page] = value
+  navigate(page)
+}
+
+/** Reads and clears the prefill of a page; '' when there is none. */
+export function takePrefill(page: keyof Prefill): string {
+  const v = app.prefill[page] ?? ''
+  delete app.prefill[page]
+  return v
+}
+
 let logSeq = 0
 export function logEntry(kind: LogEntry['kind'], label: string, summary: string, at = new Date().toISOString()) {
   app.log.unshift({ id: ++logSeq, at, kind, label, summary })
@@ -297,6 +373,14 @@ export async function init() {
     sc.done = Math.max(sc.done, done)
     sc.total = total
     sc.results.push(result)
+  })
+  events.on('osint:progress', ({ runId, stage, done, total, message }) => {
+    const run = app.osint
+    if (!run || run.runId !== runId) return
+    run.stage = stage
+    run.done = done
+    run.total = total
+    if (message) run.message = message
   })
 
   try {

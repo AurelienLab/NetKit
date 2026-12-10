@@ -422,3 +422,31 @@ func TestCymruParsing(t *testing.T) {
 		t.Errorf("v6 name = %s", got)
 	}
 }
+
+func TestOriginASN(t *testing.T) {
+	old := originTXT
+	t.Cleanup(func() { originTXT = old })
+	originTXT = func(_ context.Context, name string) ([]string, error) {
+		switch name {
+		case "1.1.1.1.origin.asn.cymru.com":
+			return []string{"13335 | 1.1.0.0/16 | AU | apnic | 2011-08-11", "13335 | 1.1.1.0/24 | AU | apnic | 2011-08-11"}, nil
+		case "AS13335.asn.cymru.com":
+			return []string{"13335 | US | arin | 2010-07-14 | CLOUDFLARENET, US"}, nil
+		case "9.9.9.9.origin.asn.cymru.com":
+			return []string{"19281 | 9.9.9.0/24 | US | arin | 2017-09-13"}, nil
+		}
+		return nil, errors.New("nxdomain")
+	}
+	asn, name, prefix, cc, rir, err := OriginASN(context.Background(), netip.MustParseAddr("1.1.1.1"))
+	if err != nil || asn != 13335 || name != "CLOUDFLARENET" || prefix != "1.1.1.0/24" || cc != "AU" || rir != "apnic" {
+		t.Errorf("OriginASN = %d %q %q %q %q %v", asn, name, prefix, cc, rir, err)
+	}
+	// AS name lookup failing is not an error.
+	asn, name, _, _, _, err = OriginASN(context.Background(), netip.MustParseAddr("9.9.9.9"))
+	if err != nil || asn != 19281 || name != "" {
+		t.Errorf("OriginASN without name = %d %q %v", asn, name, err)
+	}
+	if asn, _, _, _, _, err := OriginASN(context.Background(), netip.MustParseAddr("192.0.2.1")); err == nil || asn != 0 {
+		t.Errorf("unknown IP = %d, %v", asn, err)
+	}
+}

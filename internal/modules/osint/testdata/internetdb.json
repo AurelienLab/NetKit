@@ -1,0 +1,1 @@
+{"cpes":["cpe:/a:nginx:nginx"],"hostnames":["www.netkit.test","web.provider.example"],"ip":"192.0.2.10","ports":[80,443],"tags":["cdn"],"vulns":["CVE-2023-44487","CVE-2021-23017"]}

@@ -1,0 +1,7 @@
+[
+  {"issuer_ca_id":183267,"issuer_name":"C=US, O=Let's Encrypt, CN=R3","common_name":"netkit.test","name_value":"netkit.test\n*.netkit.test","id":9000000001,"entry_timestamp":"2024-03-01T10:00:00.123","not_before":"2024-03-01T09:00:00","not_after":"2024-05-30T09:00:00","serial_number":"03aa"},
+  {"issuer_ca_id":183267,"issuer_name":"C=US, O=Let's Encrypt, CN=R3","common_name":"www.netkit.test","name_value":"www.netkit.test\nmail.netkit.test","id":9000000002,"entry_timestamp":"2023-06-01T10:00:00.123","not_before":"2023-06-01T09:00:00","not_after":"2023-08-30T09:00:00","serial_number":"03ab"},
+  {"issuer_ca_id":183267,"issuer_name":"C=US, O=Let's Encrypt, CN=R3","common_name":"WWW.netkit.test","name_value":"WWW.netkit.test","id":9000000003,"entry_timestamp":"2022-01-15T10:00:00.123","not_before":"2022-01-15T09:00:00","not_after":"2022-04-15T09:00:00","serial_number":"03ac"},
+  {"issuer_ca_id":1191,"issuer_name":"C=GB, O=Sectigo Limited, CN=Sectigo RSA","common_name":"api.netkit.test","name_value":"api.netkit.test\nadmin@netkit.test","id":9000000004,"entry_timestamp":"2021-11-02T10:00:00.123","not_before":"2021-11-02T00:00:00","not_after":"2022-11-02T23:59:59","serial_number":"03ad"},
+  {"issuer_ca_id":1191,"issuer_name":"C=GB, O=Sectigo Limited, CN=Sectigo RSA","common_name":"other.example","name_value":"other.example\nnetkit.test.other.example","id":9000000005,"entry_timestamp":"2021-11-02T10:00:00.123","not_before":"2021-11-02T00:00:00","not_after":"2022-11-02T23:59:59","serial_number":"03ae"}
+]

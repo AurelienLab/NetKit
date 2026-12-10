@@ -1,0 +1,4 @@
+netkit.test
+shared-a.example
+shared-b.example
+shared-a.example

@@ -7,6 +7,7 @@ import {dnsprop} from '../models';
 import {core} from '../models';
 import {config} from '../models';
 import {httpcheck} from '../models';
+import {osint} from '../models';
 import {ping} from '../models';
 import {tlscert} from '../models';
 import {whois} from '../models';
@@ -36,6 +37,10 @@ export function GetVersion():Promise<string>;
 export function HTTPInspect(arg1:string,arg2:httpcheck.Options):Promise<httpcheck.Report>;
 
 export function ListMonitors():Promise<Array<core.MonitorInfo>>;
+
+export function OSINTCancel(arg1:string):Promise<void>;
+
+export function OSINTMap(arg1:string,arg2:string,arg3:osint.Options):Promise<osint.Graph>;
 
 export function PingStart(arg1:string,arg2:number,arg3:string,arg4:number):Promise<core.MonitorInfo>;
 
