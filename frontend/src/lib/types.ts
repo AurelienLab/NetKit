@@ -366,6 +366,11 @@ export type OSINTGraph = {
   truncated: boolean
   /** Caps reached, in French (v0.5.0). */
   limits: string[]
+  /**
+   * Starting points this map was extended from, in order (v0.6.0). Frontend only: the backend never sends it,
+   * `normalizeGraph` defaults it to [].
+   */
+  extensions: string[]
 }
 
 export type PageName =

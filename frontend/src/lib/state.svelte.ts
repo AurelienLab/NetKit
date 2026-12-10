@@ -2,7 +2,7 @@
 
 import { api, clipboardSet, events, errorMessage } from './api'
 import { daysUntil, num } from './format'
-import { graphCounts, targetTitle } from './osint'
+import { graphCounts, graphTarget, mapLabel, mergeDelta, mergeGraph, targetTitle } from './osint'
 import { detectTargetKind, normalizeTarget } from './target'
 import type {
   DNSReport,
@@ -64,6 +64,8 @@ export type OsintRunState = {
   total: number
   message: string
 }
+/** Extension of the displayed map from one of its nodes (v0.6.0): `baseId` is the history item being extended. */
+export type OsintExtensionState = OsintRunState & { baseId: number }
 /** Value handed to a tool page by a pivot, read once when the page mounts. */
 export type Prefill = { dnsinspect?: string; whois?: string; tls?: string; osint?: string }
 export type ReportTool = keyof ReportMap
@@ -99,6 +101,8 @@ export const app = $state({
   scan: null as ScanState | null,
   /** OSINT collection in progress (one at a time), null otherwise. */
   osint: null as OsintRunState | null,
+  /** Extension of a map in progress (never at the same time as `osint`), null otherwise. */
+  osintExtension: null as OsintExtensionState | null,
   prefill: {} as Prefill,
 })
 
@@ -210,7 +214,7 @@ const reportMeta: { [K in ReportTool]: { label: (r: ReportMap[K]) => string; sum
   tls: { label: (r) => `${r.host}:${r.port}`, summary: tlsSummary },
   http: { label: (r) => r.url, summary: httpSummary },
   ports: { label: (r) => r.host, summary: portsSummary },
-  osint: { label: (r) => r.target || r.domain, summary: osintSummary },
+  osint: { label: mapLabel, summary: osintSummary },
 }
 
 let reportSeq = 0
@@ -288,7 +292,7 @@ export async function cancelScan() {
  * lose it. Returns the error or ''.
  */
 export async function startOsint(target: string, opts: OSINTOptions): Promise<string> {
-  if (app.osint) return 'une collecte est déjà en cours'
+  if (app.osint || app.osintExtension) return 'une collecte est déjà en cours'
   const runId = crypto.randomUUID()
   app.osint = { runId, target: normalizeTarget(target), kind: detectTargetKind(target), stage: '', done: 0, total: 0, message: '' }
   try {
@@ -305,6 +309,64 @@ export async function cancelOsint() {
   if (!app.osint) return
   try {
     await api.OSINTCancel(app.osint.runId)
+  } catch (e) {
+    toast('Annulation impossible', errorMessage(e), 'error')
+  }
+}
+
+/** True while a collection or an extension runs: one OSINT run at a time. */
+export const osintBusy = () => app.osint !== null || app.osintExtension !== null
+
+/**
+ * Extends the displayed map from one of its nodes (v0.6.0): runs OSINTMap on `target` with a fresh run id, then
+ * merges the graph received (partial on cancellation) into the history item, updated in place. Returns the error or ''.
+ */
+export async function extendOsint(target: string, opts: OSINTOptions): Promise<string> {
+  if (osintBusy()) return 'une collecte est déjà en cours'
+  const slot = app.reports.osint
+  const baseId = slot.currentId
+  if (!slot.history.some((h) => h.id === baseId)) return 'aucune carte à étendre'
+  const runId = crypto.randomUUID()
+  app.osintExtension = {
+    runId,
+    baseId,
+    target: normalizeTarget(target),
+    kind: detectTargetKind(target),
+    stage: '',
+    done: 0,
+    total: 0,
+    message: '',
+  }
+  try {
+    const extension = await api.OSINTMap(runId, target, opts)
+    // Looked up again: the history may have been reordered while the extension ran.
+    const item = slot.history.find((h) => h.id === baseId)
+    if (!item) return 'la carte d’origine n’est plus dans l’historique'
+    const before = $state.snapshot(item.report) as OSINTGraph
+    const merged = mergeGraph(before, extension)
+    const delta = mergeDelta(before, merged)
+    item.report = merged
+    item.label = mapLabel(merged)
+    item.summary = osintSummary(merged)
+    const s = (n: number, word: string) => `+${num(n)} ${word}${n > 1 ? 's' : ''}`
+    logEntry(
+      'osint',
+      item.label,
+      `Extension depuis ${graphTarget(extension)} : ${s(delta.nodes, 'nœud')} · ${s(delta.edges, 'relation')}` +
+        (extension.cancelled ? ' · annulée' : ''),
+    )
+    return ''
+  } catch (e) {
+    return errorMessage(e)
+  } finally {
+    if (app.osintExtension?.runId === runId) app.osintExtension = null
+  }
+}
+
+export async function cancelOsintExtension() {
+  if (!app.osintExtension) return
+  try {
+    await api.OSINTCancel(app.osintExtension.runId)
   } catch (e) {
     toast('Annulation impossible', errorMessage(e), 'error')
   }
@@ -396,8 +458,8 @@ export async function init() {
     sc.results.push(result)
   })
   events.on('osint:progress', ({ runId, stage, done, total, message }) => {
-    const run = app.osint
-    if (!run || run.runId !== runId) return
+    const run = app.osint?.runId === runId ? app.osint : app.osintExtension?.runId === runId ? app.osintExtension : null
+    if (!run) return
     run.stage = stage
     run.done = done
     run.total = total

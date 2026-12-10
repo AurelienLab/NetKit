@@ -23,6 +23,10 @@
   /** Beyond this many nodes, labels only show for the hovered / selected node and its neighbours. */
   const LABEL_LIMIT = 150
   const SYNC_TICKS = 300
+  /** Incremental update: new nodes appear this far from their first placed neighbour, then the layout warms up. */
+  const SPAWN_RADIUS = 40
+  const REHEAT_ALPHA = 0.6
+  const FRESH_MS = 2000
   const MIN_K = 0.15
   const MAX_K = 4
   const LINK_DISTANCE: Record<OSINTEdge['kind'], number> = {
@@ -56,30 +60,22 @@
   let pts = $state.raw<{ x: number; y: number }[]>([])
   let hoveredId = $state('')
   let grabbing = $state(false)
+  /** Nodes added by the last incremental update, highlighted for FRESH_MS. */
+  let fresh = $state.raw<Set<string>>(new Set())
+  let freshTimer: ReturnType<typeof setTimeout> | undefined
 
   let sim: ForceLayout | null = null
   let simNodes: SimNode[] = []
   let raf = 0
   /** Once the user zooms or pans, the view is no longer refitted automatically. */
   let userMoved = false
+  /** After an incremental update the view stays where it is when the layout settles. */
+  let keepView = false
 
   const reducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
 
-  function build(ns: OSINTNode[], es: OSINTEdge[]) {
-    cancelAnimationFrame(raf)
-    raf = 0
-    userMoved = false
+  function simLinks(ns: OSINTNode[], es: OSINTEdge[]) {
     const index = new Map(ns.map((n, i) => [n.id, i]))
-    simNodes = ns.map((n) => ({
-      id: n.id,
-      x: NaN,
-      y: NaN,
-      vx: 0,
-      vy: 0,
-      fx: null,
-      fy: null,
-      r: NODE_RADIUS[n.kind] ?? 6,
-    }))
     const ls: (SimLink & { kind: OSINTEdge['kind'] })[] = []
     for (const e of es) {
       const s = index.get(e.from)
@@ -87,6 +83,100 @@
       if (s === undefined || t === undefined || s === t) continue
       ls.push({ source: s, target: t, distance: LINK_DISTANCE[e.kind] ?? 60, kind: e.kind })
     }
+    return ls
+  }
+
+  const newSimNode = (n: OSINTNode): SimNode => ({
+    id: n.id,
+    x: NaN,
+    y: NaN,
+    vx: 0,
+    vy: 0,
+    fx: null,
+    fy: null,
+    r: NODE_RADIUS[n.kind] ?? 6,
+  })
+
+  /**
+   * New nodes and edges. When every node already laid out is still there and some are new (an extension of the
+   * map), the layout is updated in place; otherwise it is rebuilt from scratch.
+   */
+  function update(ns: OSINTNode[], es: OSINTEdge[]) {
+    const ids = new Set(ns.map((n) => n.id))
+    const incremental = simNodes.length > 0 && sim !== null && simNodes.every((n) => ids.has(n.id))
+    if (incremental) extend(ns, es)
+    else build(ns, es)
+  }
+
+  /**
+   * Incremental update: placed nodes keep their position, each new node appears next to its first placed neighbour
+   * (or at the centre), then the layout warms up again without refitting the view; new nodes are highlighted.
+   */
+  function extend(ns: OSINTNode[], es: OSINTEdge[]) {
+    cancelAnimationFrame(raf)
+    raf = 0
+    const old = new Map(simNodes.map((n) => [n.id, n]))
+    const next = ns.map((n) => old.get(n.id) ?? newSimNode(n))
+    const added = next.filter((n) => !old.has(n.id))
+    const ls = simLinks(ns, es)
+
+    const adjacency = new Map<number, number[]>()
+    for (const l of ls) {
+      ;(adjacency.get(l.source) ?? adjacency.set(l.source, []).get(l.source)!).push(l.target)
+      ;(adjacency.get(l.target) ?? adjacency.set(l.target, []).get(l.target)!).push(l.source)
+    }
+    const placed = (n: SimNode) => Number.isFinite(n.x) && Number.isFinite(n.y)
+    // Several passes so that a chain of new nodes (domain → subdomains) grows from its placed end.
+    let pending = next.map((n, i) => i).filter((i) => !placed(next[i]))
+    while (pending.length) {
+      const left: number[] = []
+      for (const i of pending) {
+        const anchor = (adjacency.get(i) ?? []).map((j) => next[j]).find(placed)
+        if (!anchor) {
+          left.push(i)
+          continue
+        }
+        const a = Math.random() * 2 * Math.PI
+        next[i].x = anchor.x + SPAWN_RADIUS * Math.cos(a)
+        next[i].y = anchor.y + SPAWN_RADIUS * Math.sin(a)
+      }
+      if (left.length === pending.length) {
+        // No placed neighbour at all: at the centre of the layout, slightly jittered.
+        for (const i of left) {
+          next[i].x = (Math.random() - 0.5) * 2
+          next[i].y = (Math.random() - 0.5) * 2
+        }
+        break
+      }
+      pending = left
+    }
+
+    simNodes = next
+    const alphaTarget = sim?.alphaTarget ?? 0
+    sim = new ForceLayout(simNodes, ls)
+    sim.alpha = REHEAT_ALPHA
+    sim.alphaTarget = alphaTarget
+    keepView = true
+    if (reducedMotion()) while (!sim.settled) sim.tick()
+    items = ns
+    links = ls
+    publish()
+    loop()
+
+    clearTimeout(freshTimer)
+    fresh = new Set(added.map((n) => n.id))
+    if (added.length) freshTimer = setTimeout(() => (fresh = new Set()), FRESH_MS)
+  }
+
+  function build(ns: OSINTNode[], es: OSINTEdge[]) {
+    cancelAnimationFrame(raf)
+    raf = 0
+    userMoved = false
+    keepView = false
+    clearTimeout(freshTimer)
+    fresh = new Set()
+    simNodes = ns.map(newSimNode)
+    const ls = simLinks(ns, es)
     const order = ns.map((n, i) => ({ i, rank: SEED_RANK[n.kind] ?? 5 })).sort((a, b) => a.rank - b.rank || a.i - b.i)
     ForceLayout.seed(order.map((o) => simNodes[o.i]))
     sim = new ForceLayout(simNodes, ls)
@@ -111,7 +201,7 @@
       sim.tick()
       publish()
       if (!sim.settled) raf = requestAnimationFrame(step)
-      else if (!userMoved) fit()
+      else if (!userMoved && !keepView) fit()
     }
     raf = requestAnimationFrame(step)
   }
@@ -119,12 +209,14 @@
   $effect(() => {
     const ns = nodes
     const es = edges
-    untrack(() => build(ns, es))
+    untrack(() => update(ns, es))
     return () => {
       cancelAnimationFrame(raf)
       raf = 0
     }
   })
+
+  $effect(() => () => clearTimeout(freshTimer))
 
   const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
 
@@ -154,6 +246,7 @@
 
   function recenter() {
     userMoved = false
+    keepView = false
     fit()
   }
 
@@ -330,6 +423,9 @@
               }}
               onkeydown={(e) => nodeKey(e, n.id)}
             >
+              {#if fresh.has(n.id)}
+                <circle r={r + 9} class="fresh-halo" />
+              {/if}
               {#if n.id === selectedId}
                 <circle r={r + (n.flagged ? 8 : 5)} class="sel-ring" />
               {/if}
@@ -461,6 +557,29 @@
     fill: none;
     stroke: var(--error);
     stroke-width: 2;
+  }
+  .fresh-halo {
+    fill: var(--accent);
+    fill-opacity: 0.18;
+    stroke: var(--accent);
+    stroke-width: 2;
+    stroke-opacity: 0.9;
+    pointer-events: none;
+    animation: fresh-fade 2s ease-out forwards;
+  }
+  @keyframes fresh-fade {
+    0%,
+    60% {
+      opacity: 1;
+    }
+    100% {
+      opacity: 0;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .fresh-halo {
+      animation: none;
+    }
   }
   .sel-ring {
     fill: none;

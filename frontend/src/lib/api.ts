@@ -78,7 +78,7 @@ export interface Backend {
 
   /**
    * Passive OSINT map (v0.4.0, from an IP or ASN since v0.5.0): `target` is a domain, an IP or "AS<n>".
-   * Blocks until the end or cancellation, 120 s max; progress through `osint:progress`.
+   * Blocks until the end or cancellation, 240 s max; progress through `osint:progress`.
    */
   OSINTMap(runId: string, target: string, opts: OSINTOptions): Promise<OSINTGraph>
   OSINTCancel(runId: string): Promise<void>
@@ -189,6 +189,7 @@ function normalizeGraph(g: OSINTGraph): OSINTGraph {
     target: g.target || g.domain,
     kind: g.kind || 'domain',
     limits: g.limits ?? [],
+    extensions: g.extensions ?? [],
   }
 }
 
@@ -1132,6 +1133,7 @@ async function mockOSINT(
     cancelled: ctl.cancelled,
     truncated: limits.length > 0,
     limits: [...limits],
+    extensions: [],
   })
   const done = (): OSINTGraph => {
     const graph = finish()

@@ -455,7 +455,8 @@ Fenêtre
   - Le graphe de forces reçoit la mise à jour **incrémentale** : les nœuds déjà placés gardent leur position, chaque nœud
     nouveau apparaît à côté de son premier voisin déjà placé (rayon 40 px, angle aléatoire) ou au centre, puis le
     refroidissement reprend (alpha 0,6) sans recentrer la vue ; les nœuds nouveaux sont mis en évidence 2 s (halo accent).
-  - Le bouton est masqué sur le nœud qui est déjà le point de départ ou déjà une extension ; le journal reçoit
+  - Le bouton est proposé sur tout nœud sauf les préfixes (domaine, sous-domaine, NS, MX, IP, ASN), masqué sur le nœud
+    qui est déjà le point de départ ou déjà une extension ; le journal reçoit
     « Extension depuis AS13335 : +30 nœuds · +29 relations » ; les exports portent le graphe fusionné et listent les
     points de départ dans l'en-tête du rapport Markdown.
 - `frontend/src/lib/api.ts` encapsule les bindings `../wailsjs/go/main/App` et `../wailsjs/runtime`. Quand

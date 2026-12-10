@@ -1,6 +1,6 @@
 // OSINT map helpers shared by the page and the graph: French labels, colours, host rows and exports.
 
-import type { OSINTEdge, OSINTGraph, OSINTNode, OSINTNodeKind, OSINTTargetKind } from './types'
+import type { OSINTEdge, OSINTGraph, OSINTNode, OSINTNodeKind, OSINTSource, OSINTTargetKind } from './types'
 
 const TARGET_KIND_PHRASE: Record<OSINTTargetKind, string> = { domain: 'le domaine', ip: 'l’adresse IP', asn: 'l’ASN' }
 
@@ -55,7 +55,12 @@ export const SOURCE_LABEL: Record<string, string> = {
   ripestat: 'RIPEstat',
   dns: 'DNS',
 }
-export const sourceLabel = (name: string) => SOURCE_LABEL[name] ?? name
+/** French name of a source; an extension entry "crtsh (AS13335)" reads « crt.sh (AS13335) ». */
+export function sourceLabel(name: string): string {
+  const m = /^(\S+) \((.+)\)$/.exec(name)
+  if (m) return `${SOURCE_LABEL[m[1]] ?? m[1]} (${m[2]})`
+  return SOURCE_LABEL[name] ?? name
+}
 
 /** Documented `data` keys, in display order. */
 export const DATA_LABEL: Record<string, string> = {
@@ -187,6 +192,88 @@ export function hostRows(g: OSINTGraph): HostRow[] {
     })
 }
 
+/* ---------- Extension of a map (v0.6.0) ---------- */
+
+/** Starting point of a graph as stored in `extensions`: the target the backend normalised. */
+export const graphTarget = (g: Pick<OSINTGraph, 'target' | 'domain'>) => g.target || g.domain
+
+/** History label of a map: "another.fr", or "another.fr +2" once extended twice. */
+export function mapLabel(g: Pick<OSINTGraph, 'target' | 'domain' | 'extensions'>): string {
+  const n = g.extensions?.length ?? 0
+  return n ? `${graphTarget(g)} +${n}` : graphTarget(g)
+}
+
+/**
+ * Merges the graph of an extension run into a map, without mutating either (pure).
+ * - nodes by id: an existing node keeps its kind and label, its sources are unioned, its data completed key by key
+ *   (a filled key is never overwritten), flagged is ORed; new nodes are appended as they are;
+ * - edges deduplicated on (from, to, kind);
+ * - sources: one entry per source and per starting point, "crtsh (AS13335)" for the extension;
+ * - limits prefixed "AS13335 : ", durationMs summed, cancelled ORed, truncated recomputed;
+ * - target, kind, domain, runId and at of the base are kept; the extension's target is appended to `extensions`.
+ */
+export function mergeGraph(base: OSINTGraph, extension: OSINTGraph): OSINTGraph {
+  const from = graphTarget(extension)
+  const copy = (n: OSINTNode): OSINTNode => ({ ...n, sources: [...(n.sources ?? [])], data: { ...(n.data ?? {}) } })
+
+  const nodes = base.nodes.map(copy)
+  const index = new Map(nodes.map((n, i) => [n.id, i]))
+  for (const n of extension.nodes) {
+    const i = index.get(n.id)
+    if (i === undefined) {
+      index.set(n.id, nodes.length)
+      nodes.push(copy(n))
+      continue
+    }
+    const cur = nodes[i]
+    for (const s of n.sources ?? []) if (!cur.sources.includes(s)) cur.sources.push(s)
+    for (const [k, v] of Object.entries(n.data ?? {})) {
+      if ((cur.data[k] ?? '') === '' && v !== '') cur.data[k] = v
+    }
+    cur.flagged = cur.flagged || n.flagged
+  }
+
+  const edgeKey = (e: OSINTEdge) => `${e.from}\u0000${e.to}\u0000${e.kind}`
+  const seen = new Set<string>()
+  const edges: OSINTEdge[] = []
+  for (const e of [...base.edges, ...extension.edges]) {
+    const k = edgeKey(e)
+    if (seen.has(k)) continue
+    seen.add(k)
+    edges.push({ ...e })
+  }
+
+  // Extending twice from the same point replaces its entries rather than duplicating them.
+  const sources: OSINTSource[] = base.sources.map((s) => ({ ...s }))
+  for (const s of extension.sources) {
+    const entry = { ...s, name: `${s.name} (${from})` }
+    const i = sources.findIndex((x) => x.name === entry.name)
+    if (i >= 0) sources[i] = entry
+    else sources.push(entry)
+  }
+
+  const limits = [...base.limits, ...extension.limits.map((l) => `${from} : ${l}`)]
+  const previous = base.extensions ?? []
+  const extensions = previous.includes(from) || from === graphTarget(base) ? [...previous] : [...previous, from]
+
+  return {
+    ...base,
+    nodes,
+    edges,
+    sources,
+    limits,
+    extensions,
+    durationMs: base.durationMs + extension.durationMs,
+    cancelled: base.cancelled || extension.cancelled,
+    truncated: limits.length > 0 || base.truncated || extension.truncated,
+  }
+}
+
+/** Nodes and edges an extension added, for the journal: "+30 nœuds · +29 relations". */
+export function mergeDelta(before: OSINTGraph, after: OSINTGraph): { nodes: number; edges: number } {
+  return { nodes: after.nodes.length - before.nodes.length, edges: after.edges.length - before.edges.length }
+}
+
 /* ---------- Exports ---------- */
 
 const mdCell = (s: string) => (s || '–').replace(/\|/g, '\\|').replace(/\n/g, ' ')
@@ -200,6 +287,9 @@ export function toMarkdown(g: OSINTGraph): string {
     `Collecte passive du ${at} depuis ${TARGET_KIND_PHRASE[g.kind] ?? 'le domaine'} ${g.target || g.domain}, ` +
       `${(g.durationMs / 1000).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} s` +
       `${g.cancelled ? ' (annulée, résultat partiel)' : ''}${g.truncated ? ' (tronquée)' : ''}.`,
+    ...(g.extensions?.length
+      ? ['', `Carte étendue. Points de départ : ${[graphTarget(g), ...g.extensions].join(', ')}.`]
+      : []),
     '',
     '## Résumé',
     '',
@@ -276,9 +366,11 @@ export function toGraphML(g: OSINTGraph): string {
     '  <key id="ekind" for="edge" attr.name="kind" attr.type="string"/>',
     '  <key id="gkind" for="graph" attr.name="kind" attr.type="string"/>',
     '  <key id="limits" for="graph" attr.name="limits" attr.type="string"/>',
+    '  <key id="extensions" for="graph" attr.name="extensions" attr.type="string"/>',
     `  <graph id="${xml(g.target || g.domain)}" edgedefault="directed">`,
     `    <data key="gkind">${g.kind}</data>`,
     ...(g.limits.length ? [`    <data key="limits">${xml(g.limits.join(' ; '))}</data>`] : []),
+    ...(g.extensions?.length ? [`    <data key="extensions">${xml(g.extensions.join(', '))}</data>`] : []),
   ]
   for (const n of g.nodes) {
     out.push(

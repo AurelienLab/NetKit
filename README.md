@@ -6,7 +6,8 @@ whois / RDAP (domaine, IP, ASN), certificat TLS, chaîne de redirections HTTP av
 sous-réseaux, test de ports TCP, et une carte OSINT qui part d'un domaine, d'une IP ou d'un ASN (sous-domaines,
 domaines hébergés, IP, ASN, préfixes annoncés) construite à partir de sources passives et gratuites : journaux de
 transparence des certificats (crt.sh), AlienVault OTX, HackerTarget, Shodan InternetDB, RIPEstat, DNS et Team Cymru.
-La carte ne contacte jamais les hôtes découverts. Une clé API OTX gratuite, facultative, se saisit dans les réglages
+La carte ne contacte jamais les hôtes découverts, et elle s'étend de proche en proche : « Cartographier depuis ce
+nœud » ajoute à la carte affichée ce que l'on trouve depuis un hôte, une IP ou un ASN déjà découvert. Une clé API OTX gratuite, facultative, se saisit dans les réglages
 pour débloquer le DNS passif ; HackerTarget limite ses requêtes gratuites à quelques dizaines par jour.
 
 Les outils actifs (HTTP, test de ports) n'ouvrent des connexions vers une cible que sur votre action, en TCP connect,

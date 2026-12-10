@@ -11,8 +11,10 @@
   import {
     app,
     cancelOsint,
+    cancelOsintExtension,
     copyText,
     currentReport,
+    extendOsint,
     pivotTo,
     startOsint,
     takePrefill,
@@ -37,7 +39,7 @@
     type HostRow,
     type PrefixRow,
   } from '../lib/osint'
-  import type { OSINTGraph, OSINTNode, OSINTSource, OSINTStage, OSINTTargetKind } from '../lib/types'
+  import type { OSINTGraph, OSINTNode, OSINTOptions, OSINTSource, OSINTStage, OSINTTargetKind } from '../lib/types'
 
   /* ---------- Form ---------- */
 
@@ -64,8 +66,11 @@
   let resolve = $state(true)
   let formError = $state('')
   let cancelling = $state(false)
+  let cancellingExtension = $state(false)
 
-  const running = $derived(app.osint !== null)
+  /** A collection or an extension is running: the form is locked either way (one run at a time). */
+  const running = $derived(app.osint !== null || app.osintExtension !== null)
+  const extension = $derived(app.osintExtension)
   const slot = $derived(app.reports.osint)
   const report = $derived(currentReport('osint'))
   /** Kind detected while typing, like the whois; null while the field is empty. */
@@ -91,12 +96,22 @@
       await cancelOsint()
       return
     }
+    if (app.osintExtension) return
     await run()
+  }
+
+  /** Form options for a run of this kind, or the French error to show. */
+  function formOptions(kind: OSINTTargetKind): OSINTOptions | string {
+    const chosen = SOURCES.map((s) => s.name).filter((n) => sources[n] && !inapplicable(n, kind))
+    if (!chosen.some((n) => useful(n, kind))) {
+      return kind === 'asn' ? 'Cochez RIPEstat : c’est la seule source utile pour un ASN.' : 'Cochez au moins une source.'
+    }
+    return { sources: chosen, depth, resolve, maxHosts: 0 }
   }
 
   /** Validates the form and starts a collection from `target` with the current options. */
   async function run() {
-    if (app.osint) {
+    if (running) {
       formError = 'Une collecte est déjà en cours.'
       return
     }
@@ -110,24 +125,40 @@
       formError = 'Indiquez un domaine, une IP ou un ASN seul, sans schéma, chemin ni port.'
       return
     }
-    const chosen = SOURCES.map((s) => s.name).filter((n) => sources[n] && !inapplicable(n, kind))
-    if (!chosen.some((n) => useful(n, kind))) {
-      formError =
-        kind === 'asn' ? 'Cochez RIPEstat : c’est la seule source utile pour un ASN.' : 'Cochez au moins une source.'
+    const opts = formOptions(kind)
+    if (typeof opts === 'string') {
+      formError = opts
       return
     }
     formError = ''
     cancelling = false
     ui.selectedId = ''
-    const err = await startOsint(t, { sources: chosen, depth, resolve, maxHosts: 0 })
+    const err = await startOsint(t, opts)
     cancelling = false
     if (err) formError = err
   }
 
-  /** « Cartographier depuis ce nœud » : new collection from the node, same options, on this page. */
-  function mapFrom(value: string) {
-    target = value
-    void run()
+  /**
+   * « Cartographier depuis ce nœud » (v0.6.0): extends the displayed map from the node with the form options; the map
+   * stays visible and the graph received is merged into it. The field keeps the original starting point.
+   */
+  async function extendFrom(value: string) {
+    if (running) return
+    const opts = formOptions(detectTargetKind(value))
+    if (typeof opts === 'string') {
+      formError = opts
+      return
+    }
+    formError = ''
+    cancellingExtension = false
+    const err = await extendOsint(value, opts)
+    cancellingExtension = false
+    if (err) formError = `Extension impossible : ${err}`
+  }
+
+  async function cancelExtension() {
+    cancellingExtension = true
+    await cancelOsintExtension()
   }
 
   onMount(() => {
@@ -159,8 +190,9 @@
     ],
   }
 
-  const stage = $derived.by(() => {
-    const run = app.osint
+  type RunProgress = { kind: OSINTTargetKind; stage: OSINTStage | ''; done: number; total: number; message: string }
+
+  function progressOf(run: RunProgress | null) {
     if (!run) return null
     const stages = STAGES[run.kind]
     const i = Math.max(0, stages.findIndex((s) => s.id === run.stage))
@@ -172,7 +204,10 @@
       message: run.message || 'Démarrage de la collecte…',
       pct: run.stage === 'done' ? 100 : ((i + frac) / (stages.length - 1)) * 100,
     }
-  })
+  }
+
+  const stage = $derived(progressOf(app.osint))
+  const extensionStage = $derived(progressOf(app.osintExtension))
 
   /* ---------- Result ---------- */
 
@@ -228,14 +263,22 @@
 
   const asnValue = (id: string) => (/^as/i.test(id) ? id.toUpperCase() : `AS${id}`)
 
-  /** Value to start a new collection from the selected node, or '' when it cannot be a starting point. */
+  /**
+   * Value to extend the map from the selected node, or '' when it cannot be a starting point or already is one
+   * (the map's own starting point or one of its extensions).
+   */
   const remapValue = $derived.by(() => {
     const n = selected
     if (!n || !report) return ''
-    if (n.kind !== 'domain' && n.kind !== 'ip' && n.kind !== 'asn') return ''
+    // Any host name, IP or ASN can start a collection; prefixes cannot (no backend flow for them).
+    if (n.kind === 'prefix') return ''
     const v = n.kind === 'asn' ? asnValue(n.id) : n.id
-    return v === reportTarget(report) ? '' : v
+    return v === reportTarget(report) || (report.extensions ?? []).includes(v) ? '' : v
   })
+  /** The selected node is the one the running extension of this map starts from. */
+  const extendingSelected = $derived(
+    !!extension && !!remapValue && extension.baseId === slot.currentId && extension.target === remapValue,
+  )
 
   const formatValue = (key: string, value: string) => (key === 'firstSeen' ? day(value) : value)
 
@@ -400,13 +443,18 @@
       Résoudre en DNS
     </label>
     <div class="row actions">
-      {#if running}
+      {#if app.osint}
         <button type="submit" class="btn danger" disabled={cancelling}>
           <Icon name="stop" size={13} />
           {cancelling ? 'Annulation…' : 'Annuler'}
         </button>
       {:else}
-        <button type="submit" class="btn primary">
+        <button
+          type="submit"
+          class="btn primary"
+          disabled={extension !== null}
+          title={extension ? 'Extension de la carte en cours' : undefined}
+        >
           <Icon name="map" size={15} />
           Cartographier
         </button>
@@ -466,7 +514,7 @@
       <div class="banner warn" role="status">
         <Icon name="alert" />
         <div class="grow">
-          <strong>Collecte annulée</strong>
+          <strong>{report.extensions?.length ? 'Collecte ou extension annulée' : 'Collecte annulée'}</strong>
           <p>Le graphe ne contient que ce qui avait été rassemblé avant l’annulation.</p>
         </div>
       </div>
@@ -496,13 +544,45 @@
         {num(report.nodes.length)} nœud{report.nodes.length > 1 ? 's' : ''} · {num(report.edges.length)} relation{report.edges.length > 1 ? 's' : ''}
         · {num(consulted)} source{consulted > 1 ? 's' : ''} · collecte {report.cancelled ? 'annulée après' : 'terminée en'}
         {num(report.durationMs / 1000, 1)} s
+        {#if report.extensions?.length}
+          · <span class="extended">étendu depuis <span class="mono">{report.extensions.join(', ')}</span></span>
+        {/if}
       </span>
       <span class="chips">
-        {#each report.sources as s (s.name)}
+        {#each report.sources.filter((s) => !(s.status === 'skipped' && / \(.+\)$/.test(s.name))) as s (s.name)}
           <span class="badge {sourceCls(s)}" title={sourceTitle(s)}>{sourceLabel(s.name)} · {sourceText(s)}</span>
         {/each}
       </span>
     </div>
+
+    {#if extension && extensionStage}
+      <section class="panel extension" aria-labelledby="ext-title" aria-live="polite">
+        <div class="panel-head">
+          <h2 id="ext-title" class="row">
+            Extension depuis
+            <span class="mono">{extension.target}</span>
+            <span class="badge info">{TARGET_KIND_LABEL[extension.kind]}</span>
+            {#if extension.baseId !== slot.currentId}
+              <span class="muted small">
+                de la carte {slot.history.find((h) => h.id === extension.baseId)?.label ?? ''}
+              </span>
+            {/if}
+          </h2>
+          <span class="muted small">Étape {extensionStage.index + 1} sur {extensionStage.count} · {extensionStage.label}</span>
+        </div>
+        <div
+          class="progress"
+          role="progressbar"
+          aria-label="Progression de l’extension"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={Math.round(extensionStage.pct)}
+        >
+          <span style:width="{extensionStage.pct}%"></span>
+        </div>
+        <p class="muted small stage-msg">{extensionStage.message}</p>
+      </section>
+    {/if}
 
     <div class="counters four">
       {#if report.kind === 'asn'}
@@ -722,13 +802,20 @@
 
           {#if pivots.length || remapValue}
             <div class="pivots">
-              {#if remapValue}
+              {#if extendingSelected}
+                <button type="button" class="btn small danger" disabled={cancellingExtension} onclick={cancelExtension}>
+                  <Icon name="stop" size={13} />
+                  {cancellingExtension ? 'Annulation…' : 'Annuler l’extension'}
+                </button>
+              {:else if remapValue}
                 <button
                   type="button"
                   class="btn small primary"
                   disabled={running}
-                  title="Nouvelle collecte avec ce nœud comme point de départ, mêmes options"
-                  onclick={() => mapFrom(remapValue)}
+                  title={running
+                    ? 'Une collecte est en cours'
+                    : 'Étendre la carte depuis ce nœud, avec les options du formulaire'}
+                  onclick={() => extendFrom(remapValue)}
                 >
                   <Icon name="map" size={14} />
                   Cartographier depuis ce nœud
@@ -912,6 +999,9 @@
     gap: 6px;
   }
 
+  .extended {
+    color: var(--accent);
+  }
   .summary {
     flex-wrap: wrap;
     gap: 10px 16px;
