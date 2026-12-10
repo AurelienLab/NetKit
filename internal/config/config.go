@@ -59,6 +59,11 @@ func Open(appName string) (*Store, error) {
 	if err := json.Unmarshal(data, &s.cfg); err != nil {
 		return nil, err
 	}
+	// An empty repository falls back to the built-in default, so configs
+	// written by older versions still find their updates.
+	if s.cfg.GitHubRepo == "" {
+		s.cfg.GitHubRepo = Default().GitHubRepo
+	}
 	return s, nil
 }
 
