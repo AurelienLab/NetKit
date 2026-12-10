@@ -71,7 +71,12 @@ func (m *Mapper) getOTX(ctx context.Context, rawURL string) ([]byte, error) {
 }
 
 func (m *Mapper) getWith(ctx context.Context, rawURL string, hdr map[string]string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, m.srcTimeout)
+	return m.getTimed(ctx, rawURL, hdr, m.srcTimeout)
+}
+
+// getTimed is getWith with an explicit per-request timeout.
+func (m *Mapper) getTimed(ctx context.Context, rawURL string, hdr map[string]string, timeout time.Duration) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -84,7 +89,7 @@ func (m *Mapper) getWith(ctx context.Context, rawURL string, hdr map[string]stri
 	}
 	resp, err := m.client.Do(req)
 	if err != nil {
-		return nil, m.friendly(ctx, err)
+		return nil, m.friendly(ctx, err, timeout)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
@@ -99,19 +104,19 @@ func (m *Mapper) getWith(ctx context.Context, rawURL string, hdr map[string]stri
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
 	if err != nil {
-		return nil, m.friendly(ctx, err)
+		return nil, m.friendly(ctx, err, timeout)
 	}
 	return body, nil
 }
 
 // friendly turns a transport error into a short French message.
-func (m *Mapper) friendly(ctx context.Context, err error) error {
+func (m *Mapper) friendly(ctx context.Context, err error, timeout time.Duration) error {
 	var ne net.Error
 	switch {
 	case errors.Is(err, context.Canceled):
 		return errors.New("collecte annulée")
 	case errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil || (errors.As(err, &ne) && ne.Timeout()):
-		return fmt.Errorf("délai dépassé (%s)", formatSeconds(m.srcTimeout))
+		return fmt.Errorf("délai dépassé (%s)", formatSeconds(timeout))
 	default:
 		return errors.New("source injoignable")
 	}
@@ -443,8 +448,26 @@ func (d idbInfo) apply(n *Node) {
 	}
 }
 
+// fetchCrtsh queries crt.sh with the long timeout, retrying once after a
+// short pause on a server error (crt.sh answers 502/503 under load).
 func (m *Mapper) fetchCrtsh(ctx context.Context, domain string) (sourceResult, error) {
-	body, err := m.get(ctx, m.crtshBase+"/?q=%25."+url.QueryEscape(domain)+"&output=json")
+	return m.fetchCrtshTimed(ctx, domain, m.crtshTimeout)
+}
+
+// fetchCrtshTimed is fetchCrtsh with an explicit timeout; the depth-2 pivot
+// uses the short source timeout so ten lookups cannot eat the whole run.
+func (m *Mapper) fetchCrtshTimed(ctx context.Context, domain string, timeout time.Duration) (sourceResult, error) {
+	u := m.crtshBase + "/?q=%25." + url.QueryEscape(domain) + "&output=json"
+	body, err := m.getTimed(ctx, u, nil, timeout)
+	var se *httpStatusError
+	if errors.As(err, &se) && se.code >= 500 && ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+			return sourceResult{}, m.friendly(ctx, ctx.Err(), timeout)
+		case <-time.After(m.retryPause):
+		}
+		body, err = m.getTimed(ctx, u, nil, timeout)
+	}
 	if err != nil {
 		return sourceResult{}, err
 	}
@@ -499,7 +522,11 @@ func (r *run) collectSources(ctx context.Context) {
 		}
 	}
 	total := len(names)
-	r.progress(StageSources, 0, total, fmt.Sprintf("Interrogation de %d sources", total))
+	msg := fmt.Sprintf("Interrogation de %d sources", total)
+	if r.enabled(SourceCrtsh) {
+		msg += fmt.Sprintf(" (crt.sh peut prendre jusqu'à %s)", formatSeconds(r.m.crtshTimeout))
+	}
+	r.progress(StageSources, 0, total, msg)
 	if total == 0 {
 		return
 	}

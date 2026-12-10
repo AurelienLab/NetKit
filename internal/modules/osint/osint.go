@@ -78,8 +78,10 @@ const (
 
 // Limits.
 const (
-	OverallTimeout     = 120 * time.Second
-	SourceTimeout      = 20 * time.Second
+	OverallTimeout = 120 * time.Second
+	SourceTimeout  = 20 * time.Second
+	// CrtshTimeout is longer: crt.sh often needs 30 to 90 s on a rich domain.
+	CrtshTimeout       = 90 * time.Second
 	DNSTimeout         = 3 * time.Second
 	DefaultMaxHosts    = 200
 	MinMaxHosts        = 50
@@ -185,6 +187,10 @@ type Mapper struct {
 	originASN  originFunc
 	asInfo     asInfoFunc
 	srcTimeout time.Duration
+	// crtshTimeout bounds the discovery call to crt.sh (not the depth-2 pivot calls).
+	crtshTimeout time.Duration
+	// retryPause separates the two crt.sh attempts.
+	retryPause time.Duration
 	dnsTimeout time.Duration
 	overall    time.Duration
 
@@ -200,22 +206,24 @@ func NewMapper(emit core.Emitter, userAgent string, otxKey func() string) *Mappe
 		userAgent = "NetKit"
 	}
 	return &Mapper{
-		emit:       emit,
-		userAgent:  userAgent,
-		otxKey:     otxKey,
-		client:     &http.Client{},
-		crtshBase:  "https://crt.sh",
-		otxBase:    "https://otx.alienvault.com",
-		htBase:     "https://api.hackertarget.com",
-		idbBase:    "https://internetdb.shodan.io",
-		ripeBase:   "https://stat.ripe.net",
-		resolver:   defaultResolver,
-		originASN:  whois.OriginASN,
-		asInfo:     whois.ASInfo,
-		srcTimeout: SourceTimeout,
-		dnsTimeout: DNSTimeout,
-		overall:    OverallTimeout,
-		active:     map[string]context.CancelFunc{},
+		emit:         emit,
+		userAgent:    userAgent,
+		otxKey:       otxKey,
+		client:       &http.Client{},
+		crtshBase:    "https://crt.sh",
+		otxBase:      "https://otx.alienvault.com",
+		htBase:       "https://api.hackertarget.com",
+		idbBase:      "https://internetdb.shodan.io",
+		ripeBase:     "https://stat.ripe.net",
+		resolver:     defaultResolver,
+		originASN:    whois.OriginASN,
+		asInfo:       whois.ASInfo,
+		srcTimeout:   SourceTimeout,
+		crtshTimeout: CrtshTimeout,
+		retryPause:   2 * time.Second,
+		dnsTimeout:   DNSTimeout,
+		overall:      OverallTimeout,
+		active:       map[string]context.CancelFunc{},
 	}
 }
 

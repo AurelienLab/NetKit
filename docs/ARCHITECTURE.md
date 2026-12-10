@@ -311,9 +311,11 @@ Carte OSINT (`osint`, passif : aucune connexion vers les hôtes découverts ; se
   `data` des nœuds est une map texte libre, clés documentées ci-dessous, pour rester extensible sans casser le contrat.
 - Étapes, émises via `osint:progress` (`stage` parmi `sources`, `resolve`, `enrich`, `pivot`, `done`, `message` en français
   ex. « crt.sh : 143 noms ») :
-  1. **sources** en parallèle (délai 20 s chacune, `User-Agent: NetKit/<version>`, aucune clé API) :
+  1. **sources** en parallèle (délai 20 s chacune sauf crt.sh : 90 s, `User-Agent: NetKit/<version>`, aucune clé API) :
      - `crtsh` : `https://crt.sh/?q=%25.<domaine>&output=json`, champ `name_value` découpé par ligne, `*.` retiré,
-       minuscules, doublons fusionnés ; `data.firstSeen` = plus ancien `not_before`.
+       minuscules, doublons fusionnés ; `data.firstSeen` = plus ancien `not_before`. crt.sh est lent (30 à 90 s sur un
+       domaine riche) et répond 502/503 sous charge : délai 90 s et une relance après 2 s sur erreur 5xx ; le message
+       de l'étape l'annonce. Les appels crt.sh du pivot en profondeur 2 gardent le délai court de 20 s.
      - `otx` : `https://otx.alienvault.com/api/v1/indicators/domain/<domaine>/passive_dns` (`passive_dns[].hostname`,
        `address`, `record_type`, `first`) et `/general` pour `pulse_info.count` → `data.pulses` ; `flagged` si > 0.
      - `hackertarget` : `https://api.hackertarget.com/hostsearch/?q=<domaine>` (lignes `hôte,ip`) ; une réponse commençant

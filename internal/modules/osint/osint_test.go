@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -654,5 +655,42 @@ func TestMapInvalidDomain(t *testing.T) {
 	}
 	if _, err := m.Map(context.Background(), "", "example.com", Options{}); err == nil {
 		t.Error("expected error on empty run id")
+	}
+}
+
+// crt.sh answers 502/503 under load: one retry after a short pause must
+// turn a transient server error into a normal result, while a second
+// failure is reported.
+func TestCrtshRetry(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) == 1 {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		_, _ = w.Write([]byte(`[{"name_value":"a.example.test\nb.example.test","not_before":"2024-01-02T00:00:00"}]`))
+	}))
+	defer srv.Close()
+	m := NewMapper(core.EmitterFunc(func(string, any) {}), "NetKit/test", nil)
+	m.crtshBase = srv.URL
+	m.retryPause = 10 * time.Millisecond
+	res, err := m.fetchCrtsh(context.Background(), "example.test")
+	if err != nil {
+		t.Fatalf("fetchCrtsh: %v", err)
+	}
+	if calls.Load() != 2 || len(res.hits) != 2 {
+		t.Fatalf("calls=%d hits=%d, want 2 and 2", calls.Load(), len(res.hits))
+	}
+
+	// Two server errors in a row: the error surfaces.
+	calls.Store(0)
+	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer down.Close()
+	m.crtshBase = down.URL
+	if _, err := m.fetchCrtsh(context.Background(), "example.test"); err == nil || calls.Load() != 2 {
+		t.Fatalf("err=%v calls=%d, want an error after 2 calls", err, calls.Load())
 	}
 }

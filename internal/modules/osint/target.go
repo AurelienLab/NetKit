@@ -261,7 +261,7 @@ func (r *run) crtshSubdomains(ctx context.Context) {
 		t0         = time.Now()
 	)
 	forEach(ctx, domains, 4, func(d string) {
-		res, err := r.m.fetchCrtsh(ctx, d)
+		res, err := r.m.fetchCrtshTimed(ctx, d, r.m.srcTimeout)
 		mu.Lock()
 		defer mu.Unlock()
 		if err != nil {
