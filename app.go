@@ -1,0 +1,267 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"log"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/wailsapp/wails/v2/pkg/runtime"
+
+	"NetKit/internal/config"
+	"NetKit/internal/core"
+	"NetKit/internal/modules/dnsprop"
+	"NetKit/internal/modules/ping"
+	"NetKit/internal/update"
+)
+
+const appName = "NetKit"
+
+// NotificationEvent mirrors a native notification for an in-app toast.
+type NotificationEvent struct {
+	Title string `json:"title"`
+	Body  string `json:"body"`
+}
+
+// App is the facade exposed to the frontend. Its exported methods form the
+// contract described in docs/ARCHITECTURE.md.
+type App struct {
+	version string
+
+	ctxMu sync.RWMutex
+	ctx   context.Context
+
+	store    *config.Store
+	fallback config.Config // used when the config file cannot be opened
+	notifier *core.Notifier
+	manager  *core.Manager
+	updater  *update.Updater
+}
+
+// NewApp wires the core services. The UI context arrives later in startup.
+func NewApp(version string) *App {
+	a := &App{version: version, fallback: config.Default()}
+	store, err := config.Open(appName)
+	if err != nil {
+		log.Printf("config: %v (valeurs par défaut en mémoire)", err)
+	} else {
+		a.store = store
+	}
+	a.notifier = core.NewNotifier(appName)
+	a.notifier.SetEnabled(a.config().Notifications)
+	a.notifier.SetMirror(func(title, body string) {
+		a.emit("notification", NotificationEvent{Title: title, Body: body})
+	})
+	a.manager = core.NewManager(core.EmitterFunc(a.emit), a.notifier)
+	a.updater = update.New(version, func() update.Settings {
+		c := a.config()
+		return update.Settings{Repo: c.GitHubRepo, Token: c.GitHubToken}
+	})
+	return a
+}
+
+// emit forwards an event to the UI once the Wails context exists.
+func (a *App) emit(event string, data any) {
+	a.ctxMu.RLock()
+	ctx := a.ctx
+	a.ctxMu.RUnlock()
+	if ctx != nil {
+		runtime.EventsEmit(ctx, event, data)
+	}
+}
+
+func (a *App) context() context.Context {
+	a.ctxMu.RLock()
+	defer a.ctxMu.RUnlock()
+	if a.ctx == nil {
+		return context.Background()
+	}
+	return a.ctx
+}
+
+func (a *App) config() config.Config {
+	if a.store == nil {
+		return a.fallback
+	}
+	return a.store.Get()
+}
+
+func (a *App) startup(ctx context.Context) {
+	a.ctxMu.Lock()
+	a.ctx = ctx
+	a.ctxMu.Unlock()
+	if a.config().CheckUpdatesOnStartup {
+		go func() {
+			info := a.updater.Check(ctx)
+			if info.Error != "" {
+				log.Printf("update: %s", info.Error)
+			}
+			if info.Available {
+				a.emit("update:available", info)
+			}
+		}()
+	}
+}
+
+// beforeClose asks for confirmation while monitors are running.
+// Returning true keeps the window open.
+func (a *App) beforeClose(ctx context.Context) bool {
+	if a.manager.ActiveCount() == 0 {
+		return false
+	}
+	res, err := runtime.MessageDialog(ctx, runtime.MessageDialogOptions{
+		Type:          runtime.QuestionDialog,
+		Title:         appName,
+		Message:       "Des surveillances sont en cours. Quitter quand même ?",
+		Buttons:       []string{"Quitter", "Annuler"},
+		DefaultButton: "Annuler",
+		CancelButton:  "Annuler",
+	})
+	if err != nil {
+		return false
+	}
+	switch strings.ToLower(res) {
+	case "quitter", "yes", "oui", "ok":
+		return false
+	}
+	return true
+}
+
+func (a *App) shutdown(ctx context.Context) {
+	a.manager.StopAll()
+}
+
+func (a *App) notify(title, body string) {
+	_ = a.notifier.Send(title, body)
+}
+
+// ---- General
+
+func (a *App) GetVersion() string { return a.version }
+
+func (a *App) GetConfig() config.Config { return a.config() }
+
+func (a *App) SaveConfig(cfg config.Config) error {
+	cfg.GitHubRepo = strings.TrimSpace(cfg.GitHubRepo)
+	cfg.GitHubToken = strings.TrimSpace(cfg.GitHubToken)
+	if a.store == nil {
+		return errors.New("fichier de configuration indisponible")
+	}
+	if err := a.store.Set(cfg); err != nil {
+		return err
+	}
+	a.notifier.SetEnabled(cfg.Notifications)
+	return nil
+}
+
+func (a *App) TestNotification() error {
+	return a.notifier.SendAlways(appName, "Les notifications fonctionnent.")
+}
+
+// ---- Monitors
+
+func (a *App) ListMonitors() []core.MonitorInfo { return a.manager.List() }
+
+func (a *App) StopMonitor(id string) {
+	if mon, ok := a.manager.Get(id); ok {
+		mon.Stop()
+		a.manager.Changed()
+	}
+}
+
+func (a *App) RemoveMonitor(id string) { a.manager.Remove(id) }
+
+// ---- DNS propagation
+
+func (a *App) DNSResolvers() []dnsprop.Resolver { return dnsprop.DefaultResolvers() }
+
+func (a *App) DNSQuery(domain, qtype, expected string) (dnsprop.Run, error) {
+	qt, _, err := dnsprop.ParseType(qtype)
+	if err != nil {
+		return dnsprop.Run{}, err
+	}
+	if _, err := dnsprop.NormalizeDomain(domain, qt); err != nil {
+		return dnsprop.Run{}, err
+	}
+	return dnsprop.Query(a.context(), domain, qtype, expected, dnsprop.DefaultResolvers()), nil
+}
+
+func (a *App) DNSStartMonitor(domain, qtype, expected string, intervalSec int) (core.MonitorInfo, error) {
+	if intervalSec <= 0 {
+		intervalSec = a.config().DNSIntervalSec
+	}
+	if intervalSec < 5 {
+		intervalSec = 5
+	}
+	m, err := dnsprop.NewMonitor(uuid.NewString(), domain, qtype, expected,
+		time.Duration(intervalSec)*time.Second, dnsprop.DefaultResolvers(), dnsprop.Deps{
+			Emit:    core.EmitterFunc(a.emit),
+			Changed: a.manager.Changed,
+			Notify:  a.notify,
+		})
+	if err != nil {
+		return core.MonitorInfo{}, err
+	}
+	a.manager.Add(m)
+	m.Start()
+	return m.Info(), nil
+}
+
+func (a *App) DNSLastRun(monitorID string) (dnsprop.Run, error) {
+	mon, ok := a.manager.Get(monitorID)
+	if !ok {
+		return dnsprop.Run{}, errors.New("surveillance introuvable")
+	}
+	dm, ok := mon.(*dnsprop.Monitor)
+	if !ok {
+		return dnsprop.Run{}, errors.New("cette surveillance n'est pas une propagation DNS")
+	}
+	run, ok := dm.LastRun()
+	if !ok {
+		return dnsprop.Run{}, errors.New("aucune passe terminée pour l'instant")
+	}
+	return run, nil
+}
+
+// ---- Ping
+
+func (a *App) PingStart(target string, intervalMs int, proto string, port int) (core.MonitorInfo, error) {
+	if intervalMs <= 0 {
+		intervalMs = a.config().PingIntervalMs
+	}
+	m, err := ping.Start(uuid.NewString(), target, time.Duration(intervalMs)*time.Millisecond, proto, port, ping.Deps{
+		Emit:    core.EmitterFunc(a.emit),
+		Changed: a.manager.Changed,
+		Notify:  a.notify,
+	})
+	if err != nil {
+		return core.MonitorInfo{}, err
+	}
+	a.manager.Add(m)
+	return m.Info(), nil
+}
+
+func (a *App) PingStats(monitorID string) (ping.Stats, error) {
+	mon, ok := a.manager.Get(monitorID)
+	if !ok {
+		return ping.Stats{}, errors.New("surveillance introuvable")
+	}
+	pm, ok := mon.(*ping.Monitor)
+	if !ok {
+		return ping.Stats{}, errors.New("cette surveillance n'est pas un ping")
+	}
+	return pm.Stats(), nil
+}
+
+// ---- Update
+
+func (a *App) CheckUpdate() update.Info { return a.updater.Check(a.context()) }
+
+func (a *App) ApplyUpdate() error {
+	ctx, cancel := context.WithTimeout(a.context(), 5*time.Minute)
+	defer cancel()
+	return a.updater.Apply(ctx)
+}

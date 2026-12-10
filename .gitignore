@@ -1,0 +1,16 @@
+# Wails
+build/bin/
+
+# Frontend : dist est embarqué par //go:embed all:frontend/dist, on garde le marqueur gitkeep
+frontend/dist/*
+!frontend/dist/gitkeep
+frontend/node_modules/
+node_modules/
+
+# Système et journaux
+.DS_Store
+*.log
+
+# Outillage local
+frontend/package.json.md5
+.claude/

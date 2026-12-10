@@ -1,0 +1,195 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag de la version (ex. v0.2.0). Créé sur le commit courant s'il n'existe pas ; la release est publiée en brouillon."
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  WAILS_VERSION: v2.17.2
+  NODE_VERSION: "22"
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - id: v
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            TAG="${INPUT_TAG}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          case "$TAG" in
+            v[0-9]*) ;;
+            *) echo "::error::Tag invalide « $TAG » (attendu vX.Y.Z)"; exit 1 ;;
+          esac
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+  macos:
+    name: macOS (arm64 + amd64)
+    needs: version
+    runs-on: macos-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Installer la CLI Wails
+        run: go install "github.com/wailsapp/wails/v2/cmd/wails@${WAILS_VERSION}"
+
+      - name: Injecter la version dans wails.json (checkout CI uniquement)
+        run: |
+          jq --arg v "$VERSION" '.info = ((.info // {}) + {productVersion: $v})' wails.json > wails.json.tmp
+          mv wails.json.tmp wails.json
+
+      - name: Build, signature ad hoc et paquets
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for ARCH in arm64 amd64; do
+            wails build -platform "darwin/${ARCH}" -clean -ldflags "-X main.version=${VERSION}"
+            APP="build/bin/NetKit.app"
+            test -d "$APP"
+            codesign --force --deep --sign - "$APP"
+            codesign --verify --deep --strict "$APP"
+            lipo -archs "$APP/Contents/MacOS/NetKit"
+
+            # Archive pour l'updater : l'exécutable seul, à la racine du zip.
+            zip -j "dist/NetKit_darwin_${ARCH}.zip" "$APP/Contents/MacOS/NetKit"
+
+            # Image disque pour la première installation (.app + raccourci Applications).
+            STAGE="$(mktemp -d)"
+            ditto "$APP" "$STAGE/NetKit.app"
+            ln -s /Applications "$STAGE/Applications"
+            DMG="dist/NetKit_${VERSION}_macOS_${ARCH}.dmg"
+            for i in 1 2 3; do
+              if hdiutil create -volname "NetKit" -srcfolder "$STAGE" -ov -format UDZO "$DMG"; then
+                break
+              fi
+              echo "hdiutil a échoué (tentative $i), nouvel essai..."
+              sleep 5
+              if [ "$i" = 3 ]; then
+                echo "::warning::hdiutil indisponible, repli sur une archive .app.zip"
+                ditto -c -k --keepParent "$APP" "dist/NetKit_${VERSION}_macOS_${ARCH}.app.zip"
+              fi
+            done
+            rm -rf "$STAGE"
+          done
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: netkit-macos
+          path: dist/*
+          if-no-files-found: error
+
+  windows:
+    name: Windows (amd64)
+    needs: version
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Installer la CLI Wails
+        run: go install "github.com/wailsapp/wails/v2/cmd/wails@${WAILS_VERSION}"
+
+      - name: Installer NSIS
+        run: |
+          if ! command -v makensis >/dev/null 2>&1 && [ ! -x "/c/Program Files (x86)/NSIS/makensis.exe" ]; then
+            choco install nsis -y --no-progress
+          fi
+          echo "C:\\Program Files (x86)\\NSIS" >> "$GITHUB_PATH"
+
+      - name: Injecter la version dans wails.json (checkout CI uniquement)
+        run: |
+          jq --arg v "$VERSION" '.info = ((.info // {}) + {productVersion: $v})' wails.json > wails.json.tmp
+          mv wails.json.tmp wails.json
+
+      - name: Build
+        run: wails build -platform windows/amd64 -nsis -clean -ldflags "-X main.version=${VERSION}"
+
+      - name: Paquets
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          ls -l build/bin
+          test -f build/bin/NetKit.exe
+          # Archive pour l'updater : NetKit.exe seul, à la racine du zip.
+          pwsh -NoProfile -Command "Compress-Archive -Path build/bin/NetKit.exe -DestinationPath dist/NetKit_windows_amd64.zip -Force"
+          shopt -s nullglob
+          INSTALLERS=(build/bin/*installer*.exe)
+          if [ "${#INSTALLERS[@]}" -ne 1 ]; then
+            echo "::error::Installeur NSIS introuvable ou ambigu : ${INSTALLERS[*]:-aucun}"; exit 1
+          fi
+          cp "${INSTALLERS[0]}" "dist/NetKit_${VERSION}_Windows_amd64_installer.exe"
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: netkit-windows
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: Publication GitHub Release
+    needs: [version, macos, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - run: ls -l dist
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.version.outputs.tag }}
+          name: NetKit ${{ needs.version.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          draft: ${{ github.event_name == 'workflow_dispatch' }}
+          prerelease: ${{ contains(needs.version.outputs.version, '-') }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: dist/*
