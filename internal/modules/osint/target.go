@@ -252,7 +252,7 @@ func (r *run) crtshSubdomains(ctx context.Context) {
 		domains = domains[:MaxCrtshDomains]
 	}
 	total := len(domains)
-	r.progress(StagePivot, 0, total, fmt.Sprintf("Sous-domaines crt.sh de %d domaines", total))
+	r.progress(StagePivot, 0, total, fmt.Sprintf("Sous-domaines crt.sh de %d domaines (jusqu'à %s par domaine)", total, formatSeconds(r.m.crtshTimeout)))
 	var (
 		mu         sync.Mutex
 		cited      = map[string]bool{}
@@ -261,7 +261,7 @@ func (r *run) crtshSubdomains(ctx context.Context) {
 		t0         = time.Now()
 	)
 	forEach(ctx, domains, 4, func(d string) {
-		res, err := r.m.fetchCrtshTimed(ctx, d, r.m.srcTimeout)
+		res, err := r.m.fetchCrtsh(ctx, d)
 		mu.Lock()
 		defer mu.Unlock()
 		if err != nil {

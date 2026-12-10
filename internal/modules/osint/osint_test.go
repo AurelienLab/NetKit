@@ -694,3 +694,28 @@ func TestCrtshRetry(t *testing.T) {
 		t.Fatalf("err=%v calls=%d, want an error after 2 calls", err, calls.Load())
 	}
 }
+
+// Every call to crt.sh must use the long crt.sh timeout, not the common
+// source timeout: a server slower than srcTimeout still answers.
+func TestCrtshLongTimeout(t *testing.T) {
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(300 * time.Millisecond):
+		case <-r.Context().Done():
+			return
+		}
+		_, _ = w.Write([]byte(`[{"name_value":"a.example.test","not_before":"2024-01-02T00:00:00"}]`))
+	}))
+	defer slow.Close()
+	m := NewMapper(core.EmitterFunc(func(string, any) {}), "NetKit/test", nil)
+	m.crtshBase = slow.URL
+	m.srcTimeout = 100 * time.Millisecond
+	m.crtshTimeout = 2 * time.Second
+	if _, err := m.fetchCrtsh(context.Background(), "example.test"); err != nil {
+		t.Fatalf("discovery call should wait up to crtshTimeout, got %v", err)
+	}
+	_, err := m.fetchCrtshTimed(context.Background(), "example.test", m.srcTimeout)
+	if err == nil || !strings.Contains(err.Error(), "délai dépassé") {
+		t.Fatalf("a call bounded by srcTimeout should time out, got %v", err)
+	}
+}

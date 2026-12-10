@@ -78,7 +78,8 @@ const (
 
 // Limits.
 const (
-	OverallTimeout = 120 * time.Second
+	// OverallTimeout leaves room for a depth-2 pivot of ten crt.sh lookups at CrtshTimeout each, four at a time.
+	OverallTimeout = 240 * time.Second
 	SourceTimeout  = 20 * time.Second
 	// CrtshTimeout is longer: crt.sh often needs 30 to 90 s on a rich domain.
 	CrtshTimeout       = 90 * time.Second
@@ -187,7 +188,7 @@ type Mapper struct {
 	originASN  originFunc
 	asInfo     asInfoFunc
 	srcTimeout time.Duration
-	// crtshTimeout bounds the discovery call to crt.sh (not the depth-2 pivot calls).
+	// crtshTimeout bounds every call to crt.sh, discovery and depth-2 pivot alike.
 	crtshTimeout time.Duration
 	// retryPause separates the two crt.sh attempts.
 	retryPause time.Duration

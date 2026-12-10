@@ -454,8 +454,7 @@ func (m *Mapper) fetchCrtsh(ctx context.Context, domain string) (sourceResult, e
 	return m.fetchCrtshTimed(ctx, domain, m.crtshTimeout)
 }
 
-// fetchCrtshTimed is fetchCrtsh with an explicit timeout; the depth-2 pivot
-// uses the short source timeout so ten lookups cannot eat the whole run.
+// fetchCrtshTimed is fetchCrtsh with an explicit timeout.
 func (m *Mapper) fetchCrtshTimed(ctx context.Context, domain string, timeout time.Duration) (sourceResult, error) {
 	u := m.crtshBase + "/?q=%25." + url.QueryEscape(domain) + "&output=json"
 	body, err := m.getTimed(ctx, u, nil, timeout)

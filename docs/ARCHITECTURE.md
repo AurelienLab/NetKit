@@ -77,7 +77,7 @@ PortScan(scanID, host, portSpec string, timeoutMs int) (ports.ScanReport, error)
 PortScanCancel(scanID string)
 
 // Carte OSINT v0.4.0 (passif : registres, journaux de certificats et bases publiques ; jamais la cible elle-même)
-OSINTMap(runID, target string, opts osint.Options) (osint.Graph, error)   // target = domaine, IP ou « AS<n> » (v0.5.0) ; 120 s max
+OSINTMap(runID, target string, opts osint.Options) (osint.Graph, error)   // target = domaine, IP ou « AS<n> » (v0.5.0) ; 240 s max
 OSINTCancel(runID string)
 ```
 
@@ -315,7 +315,7 @@ Carte OSINT (`osint`, passif : aucune connexion vers les hôtes découverts ; se
      - `crtsh` : `https://crt.sh/?q=%25.<domaine>&output=json`, champ `name_value` découpé par ligne, `*.` retiré,
        minuscules, doublons fusionnés ; `data.firstSeen` = plus ancien `not_before`. crt.sh est lent (30 à 90 s sur un
        domaine riche) et répond 502/503 sous charge : délai 90 s et une relance après 2 s sur erreur 5xx ; le message
-       de l'étape l'annonce. Les appels crt.sh du pivot en profondeur 2 gardent le délai court de 20 s.
+       de l'étape l'annonce. Les appels crt.sh du pivot en profondeur 2 ont le même délai de 90 s (v0.5.2).
      - `otx` : `https://otx.alienvault.com/api/v1/indicators/domain/<domaine>/passive_dns` (`passive_dns[].hostname`,
        `address`, `record_type`, `first`) et `/general` pour `pulse_info.count` → `data.pulses` ; `flagged` si > 0.
      - `hackertarget` : `https://api.hackertarget.com/hostsearch/?q=<domaine>` (lignes `hôte,ip`) ; une réponse commençant
@@ -339,7 +339,7 @@ Carte OSINT (`osint`, passif : aucune connexion vers les hôtes découverts ; se
   nœud = noms des sources qui l'ont cité (`dns` pour ce qui vient de la résolution). Les arêtes sont dédoublonnées.
   Le domaine saisi est l'unique nœud `domain` de niveau 0 ; chaque sous-domaine est relié à lui par `sub` (directement,
   sans hiérarchie intermédiaire). `flagged` sur un hôte ou une IP selon OTX ; jamais inventé.
-- Délai global 120 s ; `OSINTCancel` rend le graphe partiel avec `cancelled: true`. Un `runID` déjà actif → erreur.
+- Délai global 240 s (pour laisser au pivot ses dix recherches crt.sh à 90 s, quatre à la fois) ; `OSINTCancel` rend le graphe partiel avec `cancelled: true`. Un `runID` déjà actif → erreur.
   Tests unitaires avec `httptest` pour chaque parseur (crt.sh, OTX, HackerTarget, InternetDB) et un serveur DNS local
   pour la résolution ; aucun test ne touche le réseau.
 
@@ -438,6 +438,26 @@ Fenêtre
   domaine, IP et ASN, qui relance une collecte avec ce nœud comme point de départ. Réglages : champ « Clé API OTX
   (facultative) » avec lien vers otx.alienvault.com, enregistré dans `otxApiKey` ; une note explique qu'elle débloque
   le DNS passif. Résumé du journal préfixé du type : « IP 203.0.113.5 : 12 domaines · 8 IP · 3 ASN ».
+- v0.6.0, extension d'une carte : « Cartographier depuis ce nœud » n'ouvre plus une nouvelle carte, il **étend la carte
+  affichée**. Le frontend lance `OSINTMap` sur le nœud choisi avec les options du formulaire, puis fusionne le graphe reçu
+  dans le rapport courant, sans appel backend supplémentaire :
+  - nœuds fusionnés par `id` : le nœud existant garde son `kind` et son `label`, ses `sources` sont réunies, ses `data`
+    complétées clé par clé (une clé déjà remplie n'est pas écrasée), `flagged` = ou logique ; les nœuds nouveaux sont ajoutés
+    tels quels ; arêtes dédoublonnées sur (`from`, `to`, `kind`) ;
+  - `sources` : une entrée par source et par cible, nommée « crt.sh (AS13335) » pour les extensions, l'original sans
+    suffixe ; `limits` concaténées avec le préfixe « AS13335 : » ; `durationMs` cumulé ; `cancelled` si l'extension l'a été ;
+  - le rapport garde son `target` d'origine et gagne `extensions: string[]` (cibles étendues, dans l'ordre) et `truncated`
+    recalculé. L'entrée d'historique est mise à jour en place (même identifiant) et son libellé devient
+    « another.fr +2 » ; le bandeau de résumé affiche « étendu depuis AS13335, 1.1.1.1 ».
+  - Pendant l'extension, la barre de progression s'affiche sous le bandeau, la carte reste visible et interactive, le
+    bouton du panneau devient « Annuler l'extension ». L'extension est fusionnée en une fois à la fin ; une annulation
+    (`OSINTCancel`) renvoie le graphe partiel avec `cancelled: true`, fusionné lui aussi, et la carte d'origine reste intacte.
+  - Le graphe de forces reçoit la mise à jour **incrémentale** : les nœuds déjà placés gardent leur position, chaque nœud
+    nouveau apparaît à côté de son premier voisin déjà placé (rayon 40 px, angle aléatoire) ou au centre, puis le
+    refroidissement reprend (alpha 0,6) sans recentrer la vue ; les nœuds nouveaux sont mis en évidence 2 s (halo accent).
+  - Le bouton est masqué sur le nœud qui est déjà le point de départ ou déjà une extension ; le journal reçoit
+    « Extension depuis AS13335 : +30 nœuds · +29 relations » ; les exports portent le graphe fusionné et listent les
+    points de départ dans l'en-tête du rapport Markdown.
 - `frontend/src/lib/api.ts` encapsule les bindings `../wailsjs/go/main/App` et `../wailsjs/runtime`. Quand
   `window.go` est absent (page ouverte dans un navigateur via `npm run dev`), il bascule sur un mock qui simule
   une propagation et un ping, et renvoie des rapports plausibles pour l'inspecteur DNS, le whois, le TLS, l'analyse
