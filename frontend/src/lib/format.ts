@@ -27,10 +27,11 @@ export function pct(n: number | null | undefined, decimals = 0): string {
   return `${num(n, decimals)} %`
 }
 
-function toDate(s: string): Date | null {
+/** Parses an ISO date; years before minYear (Go zero time, placeholders) count as absent. */
+function toDate(s: string, minYear = 2000): Date | null {
   if (!s) return null
   const d = new Date(s)
-  return Number.isNaN(d.getTime()) || d.getFullYear() < 2000 ? null : d
+  return Number.isNaN(d.getTime()) || d.getFullYear() < minYear ? null : d
 }
 
 export function time(s: string): string {
@@ -59,4 +60,36 @@ export function since(s: string, now = Date.now()): string {
 
 export function plural(n: number, one: string, many: string): string {
   return `${num(n)} ${n > 1 ? many : one}`
+}
+
+/** Calendar date, "12 mars 2025". Accepts old dates (root certificates, early domains). */
+export function day(s: string): string {
+  const d = toDate(s, 1971)
+  return d ? d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' }) : '–'
+}
+
+/** Whole days from now until s (negative when past); null when s is absent. */
+export function daysUntil(s: string, now = Date.now()): number | null {
+  const d = toDate(s, 1971)
+  if (!d) return null
+  return Math.floor((d.getTime() - now) / 86_400_000)
+}
+
+/** "dans 212 jours", "aujourd’hui", "expiré depuis 3 jours" for a day count. */
+export function relDays(days: number | null | undefined, pastWord = 'expiré'): string {
+  if (days === null || days === undefined || !Number.isFinite(days)) return '–'
+  if (days === 0) return 'aujourd’hui'
+  if (days > 0) return `dans ${plural(days, 'jour', 'jours')}`
+  return `${pastWord} depuis ${plural(-days, 'jour', 'jours')}`
+}
+
+/** "il y a 3 ans", "il y a 4 mois", "il y a 12 jours" for a past date. */
+export function age(s: string, now = Date.now()): string {
+  const n = daysUntil(s, now)
+  if (n === null) return '–'
+  const d = -n
+  if (d < 0) return 'à venir'
+  if (d < 60) return `il y a ${plural(d, 'jour', 'jours')}`
+  if (d < 730) return `il y a ${num(Math.floor(d / 30.44))} mois`
+  return `il y a ${num(Math.floor(d / 365.25))} ans`
 }

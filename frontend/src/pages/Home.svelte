@@ -3,7 +3,7 @@
   import Icon from '../lib/Icon.svelte'
   import StatusBadge from '../lib/StatusBadge.svelte'
   import MonitorActions from '../lib/MonitorActions.svelte'
-  import { app, activeCount, navigate } from '../lib/state.svelte'
+  import { app, activeCount, navigate, type LogKind } from '../lib/state.svelte'
   import { num, since, time } from '../lib/format'
   import type { MonitorInfo, PageName } from '../lib/types'
 
@@ -29,15 +29,39 @@
       desc: 'Latence, gigue et pertes en continu, en ICMP ou en TCP.',
       icon: 'activity',
     },
-    { title: 'Inspecteur DNS', desc: 'Tous les enregistrements d’un domaine, DNSSEC.', icon: 'search' },
-    { title: 'Certificats TLS', desc: 'Chaîne, expiration, protocoles acceptés.', icon: 'lock' },
+    {
+      page: 'dnsinspect',
+      title: 'Inspecteur DNS',
+      desc: 'Tous les enregistrements d’un domaine en une passe, PTR et DNSSEC.',
+      icon: 'search',
+    },
+    {
+      page: 'whois',
+      title: 'Whois & RDAP',
+      desc: 'Registrar, dates et serveurs de noms d’un domaine, plage d’une IP, fiche d’un ASN.',
+      icon: 'whois',
+    },
+    {
+      page: 'tls',
+      title: 'Certificat TLS',
+      desc: 'Chaîne, expiration, protocole et chiffrement négociés.',
+      icon: 'lock',
+    },
     { title: 'HTTP & redirections', desc: 'Chaîne de redirections et en-têtes.', icon: 'redirect' },
     { title: 'Ports & sous-réseaux', desc: 'Calcul CIDR et test de ports.', icon: 'ports' },
-    { title: 'Whois / RDAP', desc: 'Titulaire, registrar, dates d’un domaine ou d’une IP.', icon: 'whois' },
     { title: 'Carte OSINT', desc: 'Sources passives autour d’un domaine.', icon: 'map' },
   ]
 
   const active = $derived(activeCount())
+
+  const logKindLabel: Record<LogKind, string> = {
+    dnsprop: 'Propagation DNS',
+    ping: 'Ping',
+    dnsinspect: 'Inspecteur DNS',
+    whois: 'Whois & RDAP',
+    tls: 'Certificat TLS',
+    app: 'NetKit',
+  }
 </script>
 
 <div class="page">
@@ -133,7 +157,7 @@
             {#each app.log.slice(0, 15) as e (e.id)}
               <tr>
                 <td class="num" style="text-align:left">{time(e.at)}</td>
-                <td>{e.kind === 'dnsprop' ? 'Propagation DNS' : e.kind === 'ping' ? 'Ping' : 'NetKit'}</td>
+                <td>{logKindLabel[e.kind]}</td>
                 <td class="mono">{e.label}</td>
                 <td class="muted">{e.summary}</td>
               </tr>

@@ -1,0 +1,10 @@
+{
+  "objectClassName": "autnum",
+  "handle": "AS13335",
+  "startAutnum": 13335,
+  "endAutnum": 13335,
+  "name": "CLOUDFLARENET",
+  "entities": [
+    {"roles": ["registrant"], "vcardArray": ["vcard", [["version", {}, "text", "4.0"], ["fn", {}, "text", "Cloudflare, Inc."]]]}
+  ]
+}

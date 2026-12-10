@@ -9,5 +9,12 @@
   "author": {
     "name": "AurelienLab",
     "email": "aurelien@another.fr"
+  },
+  "info": {
+    "companyName": "AurelienLab",
+    "productName": "NetKit",
+    "productVersion": "0.0.0",
+    "copyright": "Copyright © 2026 AurelienLab",
+    "comments": "Boîte à outils réseau et OSINT personnelle. https://github.com/AurelienLab/NetKit"
   }
 }

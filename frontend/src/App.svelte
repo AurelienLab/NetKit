@@ -8,21 +8,24 @@
   import Home from './pages/Home.svelte'
   import DnsPropagation from './pages/DnsPropagation.svelte'
   import Ping from './pages/Ping.svelte'
+  import DnsInspector from './pages/DnsInspector.svelte'
+  import Whois from './pages/Whois.svelte'
+  import TlsCert from './pages/TlsCert.svelte'
   import Settings from './pages/Settings.svelte'
 
   const nav: { page: PageName; label: string; icon: string }[] = [
     { page: 'home', label: 'Accueil', icon: 'home' },
     { page: 'dns', label: 'Propagation DNS', icon: 'globe' },
     { page: 'ping', label: 'Ping & traceroute', icon: 'activity' },
+    { page: 'dnsinspect', label: 'Inspecteur DNS', icon: 'search' },
+    { page: 'whois', label: 'Whois & RDAP', icon: 'whois' },
+    { page: 'tls', label: 'Certificat TLS', icon: 'lock' },
     { page: 'settings', label: 'Réglages', icon: 'settings' },
   ]
 
   const upcoming = [
-    { label: 'Inspecteur DNS', icon: 'search' },
-    { label: 'Certificats TLS', icon: 'lock' },
     { label: 'HTTP & redirections', icon: 'redirect' },
     { label: 'Ports & sous-réseaux', icon: 'ports' },
-    { label: 'Whois / RDAP', icon: 'whois' },
     { label: 'Carte OSINT', icon: 'map' },
   ]
 
@@ -108,6 +111,12 @@
       <DnsPropagation />
     {:else if app.page === 'ping'}
       <Ping />
+    {:else if app.page === 'dnsinspect'}
+      <DnsInspector />
+    {:else if app.page === 'whois'}
+      <Whois />
+    {:else if app.page === 'tls'}
+      <TlsCert />
     {:else}
       <Settings />
     {/if}

@@ -10,6 +10,10 @@ export function CheckUpdate() {
   return window['go']['main']['App']['CheckUpdate']();
 }
 
+export function DNSInspect(arg1, arg2) {
+  return window['go']['main']['App']['DNSInspect'](arg1, arg2);
+}
+
 export function DNSLastRun(arg1) {
   return window['go']['main']['App']['DNSLastRun'](arg1);
 }
@@ -58,6 +62,14 @@ export function StopMonitor(arg1) {
   return window['go']['main']['App']['StopMonitor'](arg1);
 }
 
+export function TLSInspect(arg1, arg2, arg3) {
+  return window['go']['main']['App']['TLSInspect'](arg1, arg2, arg3);
+}
+
 export function TestNotification() {
   return window['go']['main']['App']['TestNotification']();
+}
+
+export function WhoisLookup(arg1) {
+  return window['go']['main']['App']['WhoisLookup'](arg1);
 }

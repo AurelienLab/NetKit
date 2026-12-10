@@ -73,7 +73,7 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           for ARCH in arm64 amd64; do
-            wails build -platform "darwin/${ARCH}" -clean -ldflags "-X main.version=${VERSION}"
+            wails build -platform "darwin/${ARCH}" -clean -trimpath -ldflags "-X main.version=${VERSION}"
             APP="build/bin/NetKit.app"
             test -d "$APP"
             codesign --force --deep --sign - "$APP"
@@ -145,7 +145,7 @@ jobs:
           mv wails.json.tmp wails.json
 
       - name: Build
-        run: wails build -platform windows/amd64 -nsis -clean -ldflags "-X main.version=${VERSION}"
+        run: wails build -platform windows/amd64 -nsis -clean -trimpath -ldflags "-X main.version=${VERSION}"
 
       - name: Paquets
         run: |
@@ -181,7 +181,11 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - run: ls -l dist
+      - name: Sommes de contrôle
+        run: |
+          cd dist
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
 
       - uses: softprops/action-gh-release@v2
         with:

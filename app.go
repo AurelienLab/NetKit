@@ -13,8 +13,11 @@ import (
 
 	"NetKit/internal/config"
 	"NetKit/internal/core"
+	"NetKit/internal/modules/dnsinspect"
 	"NetKit/internal/modules/dnsprop"
 	"NetKit/internal/modules/ping"
+	"NetKit/internal/modules/tlscert"
+	"NetKit/internal/modules/whois"
 	"NetKit/internal/update"
 )
 
@@ -39,6 +42,7 @@ type App struct {
 	notifier *core.Notifier
 	manager  *core.Manager
 	updater  *update.Updater
+	whois    *whois.Client
 }
 
 // NewApp wires the core services. The UI context arrives later in startup.
@@ -60,6 +64,7 @@ func NewApp(version string) *App {
 		c := a.config()
 		return update.Settings{Repo: c.GitHubRepo, Token: c.GitHubToken}
 	})
+	a.whois = whois.NewClient(appName + "/" + version)
 	return a
 }
 
@@ -254,6 +259,33 @@ func (a *App) PingStats(monitorID string) (ping.Stats, error) {
 		return ping.Stats{}, errors.New("cette surveillance n'est pas un ping")
 	}
 	return pm.Stats(), nil
+}
+
+// ---- One-shot tools (v0.2.0): one request, one report, no monitor.
+
+// toolTimeout bounds every one-shot tool, as the contract requires.
+const toolTimeout = 15 * time.Second
+
+func (a *App) toolContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(a.context(), toolTimeout)
+}
+
+func (a *App) DNSInspect(domain, resolverAddr string) (dnsinspect.Report, error) {
+	ctx, cancel := a.toolContext()
+	defer cancel()
+	return dnsinspect.Inspect(ctx, domain, resolverAddr)
+}
+
+func (a *App) WhoisLookup(query string) (whois.Report, error) {
+	ctx, cancel := a.toolContext()
+	defer cancel()
+	return a.whois.Lookup(ctx, query)
+}
+
+func (a *App) TLSInspect(host string, port int, serverName string) (tlscert.Report, error) {
+	ctx, cancel := a.toolContext()
+	defer cancel()
+	return tlscert.Inspect(ctx, host, port, serverName)
 }
 
 // ---- Update

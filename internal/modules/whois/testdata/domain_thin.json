@@ -1,0 +1,14 @@
+{
+  "objectClassName": "domain",
+  "handle": "THIN_DOMAIN-TEST",
+  "ldhName": "thin.test",
+  "status": ["active"],
+  "links": [
+    {"rel": "self", "href": "REGISTRY/domain/thin.test", "type": "application/rdap+json"},
+    {"rel": "related", "href": "REGISTRAR/domain/thin.test", "type": "application/rdap+json"}
+  ],
+  "events": [
+    {"eventAction": "registration", "eventDate": "2010-03-01T12:00:00.000+02:00"}
+  ],
+  "nameservers": [{"ldhName": "ns1.thin.test."}]
+}

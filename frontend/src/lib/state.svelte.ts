@@ -1,11 +1,23 @@
 // Shared UI state, fed by backend events. Pages read it; actions go through `api`.
 
-import { api, events, errorMessage } from './api'
-import type { DNSRun, MonitorInfo, Packet, PageName, PingStats, UpdateInfo } from './types'
+import { api, clipboardSet, events, errorMessage } from './api'
+import { daysUntil, num } from './format'
+import type {
+  DNSReport,
+  DNSRun,
+  MonitorInfo,
+  Packet,
+  PageName,
+  PingStats,
+  TLSReport,
+  UpdateInfo,
+  WhoisReport,
+} from './types'
 
 export const MAX_PACKETS = 120
 const MAX_HISTORY = 200
 const MAX_LOG = 50
+export const MAX_REPORTS = 20
 
 export type ToastKind = 'info' | 'success' | 'warning' | 'error'
 export type Toast = { id: number; title: string; body: string; kind: ToastKind }
@@ -13,7 +25,15 @@ export type Toast = { id: number; title: string; body: string; kind: ToastKind }
 /** One point of the convergence curve of a DNS monitor. */
 export type ConvergencePoint = { at: string; upToDate: number; total: number }
 
-export type LogEntry = { id: number; at: string; kind: 'dnsprop' | 'ping' | 'app'; label: string; summary: string }
+export type LogKind = 'dnsprop' | 'ping' | 'dnsinspect' | 'whois' | 'tls' | 'app'
+export type LogEntry = { id: number; at: string; kind: LogKind; label: string; summary: string }
+
+/** One-off tools whose reports are kept for the session. */
+export type ReportMap = { dnsinspect: DNSReport; whois: WhoisReport; tls: TLSReport }
+export type ReportTool = keyof ReportMap
+export type ReportItem<T> = { id: number; at: string; label: string; summary: string; report: T }
+/** Report shown on the page (id of a history item) and the last MAX_REPORTS reports, newest first. */
+export type ReportSlot<T> = { currentId: number; history: ReportItem<T>[] }
 
 export const app = $state({
   page: 'home' as PageName,
@@ -31,6 +51,11 @@ export const app = $state({
   toasts: [] as Toast[],
   log: [] as LogEntry[],
   update: null as UpdateInfo | null,
+  reports: {
+    dnsinspect: { currentId: 0, history: [] } as ReportSlot<DNSReport>,
+    whois: { currentId: 0, history: [] } as ReportSlot<WhoisReport>,
+    tls: { currentId: 0, history: [] } as ReportSlot<TLSReport>,
+  },
 })
 
 export function activeCount(): number {
@@ -61,6 +86,88 @@ export function toast(title: string, body = '', kind: ToastKind = 'info', ttlMs 
 export function dismissToast(id: number) {
   const i = app.toasts.findIndex((t) => t.id === id)
   if (i >= 0) app.toasts.splice(i, 1)
+}
+
+/* ---------- One-off reports ---------- */
+
+export function dnsSummary(r: DNSReport): string {
+  if (r.results.length && r.results.every((t) => t.status === 'nxdomain')) return 'NXDOMAIN'
+  const parts = r.results
+    .filter((t) => t.status === 'ok' && t.type !== 'SOA')
+    .map((t) => `${t.type} ${t.records.filter((x) => t.type === 'DMARC' || x.type === t.type).length}`)
+  const errors = r.results.filter((t) => t.status === 'error').length
+  if (errors) parts.push(`${errors} en erreur`)
+  if (r.dnssec) parts.push('DNSSEC')
+  return parts.join(' · ') || 'aucun enregistrement'
+}
+
+export function whoisSummary(r: WhoisReport): string {
+  if (r.domain) {
+    const d = r.domain
+    const days = daysUntil(d.expires)
+    const exp =
+      days === null ? 'expiration inconnue' : days < 0 ? `expiré depuis ${num(-days)} j` : `expire dans ${num(days)} j`
+    return `${d.registrar || 'Registrar inconnu'} · ${exp}`
+  }
+  if (r.ip) {
+    const i = r.ip
+    return [i.asn ? `AS${i.asn}${i.asnName ? ` ${i.asnName}` : ''}` : '', i.cidr || i.start, i.country]
+      .filter(Boolean)
+      .join(' · ')
+  }
+  if (r.asn) return [`AS${r.asn.number}`, r.asn.name, r.asn.country].filter(Boolean).join(' · ')
+  return r.warning || 'aucune donnée'
+}
+
+export function tlsSummary(r: TLSReport): string {
+  const proto = r.protocol || 'TLS'
+  if (r.expired || r.daysLeft < 0) return `${proto} · expiré depuis ${num(Math.abs(r.daysLeft))} j`
+  return `${proto} · ${r.valid ? 'valide' : 'invalide'} · ${num(r.daysLeft)} j`
+}
+
+const reportMeta: { [K in ReportTool]: { label: (r: ReportMap[K]) => string; summary: (r: ReportMap[K]) => string } } = {
+  dnsinspect: { label: (r) => r.domain, summary: dnsSummary },
+  whois: { label: (r) => r.query, summary: whoisSummary },
+  tls: { label: (r) => `${r.host}:${r.port}`, summary: tlsSummary },
+}
+
+let reportSeq = 0
+
+/** Stores a completed report as the current one, in the history and in the journal. */
+export function recordReport<K extends ReportTool>(tool: K, report: ReportMap[K]) {
+  const meta = reportMeta[tool]
+  const item: ReportItem<ReportMap[K]> = {
+    id: ++reportSeq,
+    at: report.at || new Date().toISOString(),
+    label: meta.label(report),
+    summary: meta.summary(report),
+    report,
+  }
+  const slot = app.reports[tool] as ReportSlot<ReportMap[K]>
+  slot.history.unshift(item)
+  if (slot.history.length > MAX_REPORTS) slot.history.length = MAX_REPORTS
+  slot.currentId = item.id
+  logEntry(tool, item.label, item.summary, item.at)
+}
+
+/** Report currently displayed for a tool, or null. */
+export function currentReport<K extends ReportTool>(tool: K): ReportMap[K] | null {
+  const slot = app.reports[tool] as ReportSlot<ReportMap[K]>
+  return slot.history.find((h) => h.id === slot.currentId)?.report ?? null
+}
+
+export function showReport(tool: ReportTool, id: number) {
+  app.reports[tool].currentId = id
+}
+
+/** Copies text to the clipboard with a toast either way. */
+export async function copyText(text: string, what = 'Texte') {
+  try {
+    await clipboardSet(text)
+    toast('Copié', `${what} copié dans le presse-papiers.`, 'success', 3000)
+  } catch (e) {
+    toast('Copie impossible', errorMessage(e), 'error')
+  }
 }
 
 let logSeq = 0

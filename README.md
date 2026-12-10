@@ -1,7 +1,8 @@
 # NetKit
 
 Boîte à outils réseau et OSINT personnelle, en application de bureau pour macOS et Windows.
-Elle regroupe des outils du quotidien : propagation DNS, ping ICMP ou TCP, et d'autres à venir.
+Elle regroupe des outils du quotidien : propagation DNS multi-résolveurs, ping ICMP ou TCP, inspecteur DNS,
+whois / RDAP (domaine, IP, ASN) et certificat TLS. D'autres suivront (HTTP, ports, carte OSINT).
 Construite avec Wails v2 : backend Go, interface Svelte 5 / TypeScript.
 Aucun agent en arrière-plan ni démarrage au login : une surveillance ne vit que tant que la fenêtre est ouverte.
 Outil personnel, distribué via les GitHub Releases de ce dépôt, sans signature Apple ni Microsoft.
@@ -27,6 +28,13 @@ Les fichiers se trouvent dans la dernière [release](../../releases/latest).
 1. Télécharger `NetKit_<version>_Windows_amd64_installer.exe` et le lancer.
 2. SmartScreen affiche « Windows a protégé votre ordinateur » (exécutable non signé) :
    cliquer sur **Informations complémentaires** puis **Exécuter quand même**.
+3. Microsoft Defender ou un autre antivirus peut classer `NetKit.exe` en menace (détection heuristique du type
+   `Trojan:Win32/Wacatac…!ml`) : c'est un faux positif courant sur les binaires Go non signés, surtout ceux qui
+   ouvrent des sockets ICMP. Vérifier d'abord l'empreinte de l'exécutable avec le fichier `SHA256SUMS.txt` de la
+   release, puis soit ajouter une exclusion pour le dossier d'installation, soit signaler le faux positif à
+   Microsoft (<https://www.microsoft.com/en-us/wdsi/filesubmission>), qui corrige en général sous quelques jours.
+   La solution durable serait une signature Authenticode (par exemple via la SignPath Foundation pour les projets
+   open source), non mise en place pour le moment.
 
 ## Mise à jour depuis l'application
 
@@ -70,7 +78,7 @@ du frontend à chaque push et pull request.
 
 ```
 main.go, app.go        point d'entrée Wails et façade exposée au frontend
-internal/              cœur, configuration, modules (dnsprop, ping...), mise à jour
+internal/              cœur, configuration, modules (dnsprop, ping, dnsinspect, whois, tlscert), mise à jour
 frontend/              interface Svelte 5 + Vite + TypeScript
 build/                 ressources de packaging (icône, Info.plist, installeur NSIS)
 .github/workflows/     CI et release

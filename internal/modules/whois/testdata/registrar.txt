@@ -1,0 +1,11 @@
+Domain Name: example.com
+Registrar WHOIS Server: whois.registrar.test
+Updated Date: 2026-01-17T00:00:00Z
+Creation Date: 1995-08-14T04:00:00Z
+Registrar Registration Expiration Date: 2026-08-13T04:00:00Z
+Registrar: Example Registrar, LLC
+Registrant Name: REDACTED FOR PRIVACY
+Registrant Organization: Example Org
+Name Server: a.iana-servers.net
+Name Server: c.iana-servers.net
+DNSSEC: signedDelegation
