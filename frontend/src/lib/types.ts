@@ -80,6 +80,8 @@ export type DNSRunEvent = { monitorId: string; run: DNSRun }
 export type PingPacketEvent = { monitorId: string; packet: Packet }
 export type PingStatsEvent = { monitorId: string; stats: PingStats }
 export type NotificationEvent = { title: string; body: string }
+/** One port tested during a PortScan, in completion order. */
+export type PortsProgressEvent = { scanId: string; done: number; total: number; result: PortResult }
 
 export type EventMap = {
   'monitors:changed': MonitorInfo[]
@@ -88,6 +90,7 @@ export type EventMap = {
   'ping:stats': PingStatsEvent
   'update:available': UpdateInfo
   notification: NotificationEvent
+  'ports:progress': PortsProgressEvent
 }
 
 export type EventName = keyof EventMap
@@ -205,4 +208,101 @@ export type TLSReport = {
   handshakeMs: number
 }
 
-export type PageName = 'home' | 'dns' | 'ping' | 'dnsinspect' | 'whois' | 'tls' | 'settings'
+// httpcheck
+
+export type HTTPMethod = 'GET' | 'HEAD'
+
+export type HTTPOptions = {
+  method: HTTPMethod
+  followRedirects: boolean
+  /** 1..20, 10 by default. */
+  maxRedirects: number
+  browserUA: boolean
+  insecureTLS: boolean
+}
+
+export type HTTPHop = {
+  url: string
+  ip: string
+  status: number
+  statusText: string
+  protocol: string
+  tls: boolean
+  location: string
+  redirect: boolean
+  rttMs: number
+  /** Lower-case keys, multiple values joined by ", ". */
+  headers: Record<string, string>
+  server: string
+  contentType: string
+  contentLength: number
+  title: string
+}
+
+/** Raw values from the final response, empty when absent; score = number present, 0 to 6. */
+export type SecurityHeaders = {
+  hsts: string
+  csp: string
+  xFrameOptions: string
+  xContentTypeOptions: string
+  referrerPolicy: string
+  permissionsPolicy: string
+  score: number
+}
+
+export type HTTPReport = {
+  at: string
+  url: string
+  finalUrl: string
+  hops: HTTPHop[]
+  totalMs: number
+  redirectLoop: boolean
+  tooManyRedirects: boolean
+  security: SecurityHeaders
+  error: string
+}
+
+// ports
+
+export type CIDRInfo = {
+  input: string
+  cidr: string
+  version: 4 | 6
+  prefix: number
+  address: string
+  network: string
+  broadcast: string
+  firstHost: string
+  lastHost: string
+  /** Usable addresses as a decimal string (IPv6 exceeds Number). */
+  hosts: string
+  netmask: string
+  wildcard: string
+  netmaskBinary: string
+  class: string
+  /** "public" | "privé" | "bouclage" | "lien local" | "multicast" | "réservé" | "partagé" | "documentation" */
+  scope: string
+}
+
+export type PortState = 'open' | 'closed' | 'filtered'
+
+export type PortResult = { port: number; state: PortState; service: string; rttMs: number }
+
+export type ScanReport = {
+  scanId: string
+  at: string
+  host: string
+  ip: string
+  spec: string
+  total: number
+  done: number
+  open: number
+  closed: number
+  filtered: number
+  /** Sorted by port. */
+  results: PortResult[]
+  durationMs: number
+  cancelled: boolean
+}
+
+export type PageName = 'home' | 'dns' | 'ping' | 'dnsinspect' | 'whois' | 'tls' | 'http' | 'ports' | 'settings'

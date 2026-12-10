@@ -11,6 +11,8 @@
   import DnsInspector from './pages/DnsInspector.svelte'
   import Whois from './pages/Whois.svelte'
   import TlsCert from './pages/TlsCert.svelte'
+  import HttpCheck from './pages/HttpCheck.svelte'
+  import Ports from './pages/Ports.svelte'
   import Settings from './pages/Settings.svelte'
 
   const nav: { page: PageName; label: string; icon: string }[] = [
@@ -20,14 +22,12 @@
     { page: 'dnsinspect', label: 'Inspecteur DNS', icon: 'search' },
     { page: 'whois', label: 'Whois & RDAP', icon: 'whois' },
     { page: 'tls', label: 'Certificat TLS', icon: 'lock' },
+    { page: 'http', label: 'HTTP & redirections', icon: 'redirect' },
+    { page: 'ports', label: 'Ports & sous-réseaux', icon: 'ports' },
     { page: 'settings', label: 'Réglages', icon: 'settings' },
   ]
 
-  const upcoming = [
-    { label: 'HTTP & redirections', icon: 'redirect' },
-    { label: 'Ports & sous-réseaux', icon: 'ports' },
-    { label: 'Carte OSINT', icon: 'map' },
-  ]
+  const upcoming = [{ label: 'Carte OSINT', icon: 'map' }]
 
   const active = $derived(activeCount())
 
@@ -117,6 +117,10 @@
       <Whois />
     {:else if app.page === 'tls'}
       <TlsCert />
+    {:else if app.page === 'http'}
+      <HttpCheck />
+    {:else if app.page === 'ports'}
+      <Ports />
     {:else}
       <Settings />
     {/if}

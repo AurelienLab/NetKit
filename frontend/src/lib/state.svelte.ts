@@ -5,10 +5,14 @@ import { daysUntil, num } from './format'
 import type {
   DNSReport,
   DNSRun,
+  HTTPOptions,
+  HTTPReport,
   MonitorInfo,
   Packet,
   PageName,
   PingStats,
+  PortResult,
+  ScanReport,
   TLSReport,
   UpdateInfo,
   WhoisReport,
@@ -25,11 +29,17 @@ export type Toast = { id: number; title: string; body: string; kind: ToastKind }
 /** One point of the convergence curve of a DNS monitor. */
 export type ConvergencePoint = { at: string; upToDate: number; total: number }
 
-export type LogKind = 'dnsprop' | 'ping' | 'dnsinspect' | 'whois' | 'tls' | 'app'
+export type LogKind = 'dnsprop' | 'ping' | 'dnsinspect' | 'whois' | 'tls' | 'http' | 'ports' | 'app'
 export type LogEntry = { id: number; at: string; kind: LogKind; label: string; summary: string }
 
+/** HTTP report with the options it was run with (for the curl equivalent). */
+export type HTTPRun = HTTPReport & { options: HTTPOptions }
+
 /** One-off tools whose reports are kept for the session. */
-export type ReportMap = { dnsinspect: DNSReport; whois: WhoisReport; tls: TLSReport }
+export type ReportMap = { dnsinspect: DNSReport; whois: WhoisReport; tls: TLSReport; http: HTTPRun; ports: ScanReport }
+
+/** Port scan in progress, fed by `ports:progress`. */
+export type ScanState = { id: string; host: string; done: number; total: number; results: PortResult[] }
 export type ReportTool = keyof ReportMap
 export type ReportItem<T> = { id: number; at: string; label: string; summary: string; report: T }
 /** Report shown on the page (id of a history item) and the last MAX_REPORTS reports, newest first. */
@@ -55,7 +65,11 @@ export const app = $state({
     dnsinspect: { currentId: 0, history: [] } as ReportSlot<DNSReport>,
     whois: { currentId: 0, history: [] } as ReportSlot<WhoisReport>,
     tls: { currentId: 0, history: [] } as ReportSlot<TLSReport>,
+    http: { currentId: 0, history: [] } as ReportSlot<HTTPRun>,
+    ports: { currentId: 0, history: [] } as ReportSlot<ScanReport>,
   },
+  /** Port scan in progress (one at a time), null otherwise. */
+  scan: null as ScanState | null,
 })
 
 export function activeCount(): number {
@@ -125,10 +139,28 @@ export function tlsSummary(r: TLSReport): string {
   return `${proto} · ${r.valid ? 'valide' : 'invalide'} · ${num(r.daysLeft)} j`
 }
 
+export function httpSummary(r: HTTPReport): string {
+  const last = r.hops[r.hops.length - 1]
+  if (!last) return r.error ? `échec · ${r.error}` : 'aucune réponse'
+  const parts = [`${num(r.hops.length)} saut${r.hops.length > 1 ? 's' : ''}`, String(last.status)]
+  if (r.redirectLoop) parts.push('boucle')
+  else if (r.tooManyRedirects) parts.push('trop de redirections')
+  else if (r.error) parts.push('erreur')
+  parts.push(`sécurité ${r.security.score}/6`)
+  return parts.join(' · ')
+}
+
+export function portsSummary(r: ScanReport): string {
+  const s = `${num(r.open)} ouvert${r.open > 1 ? 's' : ''} / ${num(r.done)} testé${r.done > 1 ? 's' : ''}`
+  return r.cancelled ? `${s} · annulé` : s
+}
+
 const reportMeta: { [K in ReportTool]: { label: (r: ReportMap[K]) => string; summary: (r: ReportMap[K]) => string } } = {
   dnsinspect: { label: (r) => r.domain, summary: dnsSummary },
   whois: { label: (r) => r.query, summary: whoisSummary },
   tls: { label: (r) => `${r.host}:${r.port}`, summary: tlsSummary },
+  http: { label: (r) => r.url, summary: httpSummary },
+  ports: { label: (r) => r.host, summary: portsSummary },
 }
 
 let reportSeq = 0
@@ -167,6 +199,35 @@ export async function copyText(text: string, what = 'Texte') {
     toast('Copié', `${what} copié dans le presse-papiers.`, 'success', 3000)
   } catch (e) {
     toast('Copie impossible', errorMessage(e), 'error')
+  }
+}
+
+/* ---------- Port scan ---------- */
+
+/**
+ * Runs a port scan; lives here rather than in the page so that leaving the page does not lose it.
+ * Returns the error message, or '' on success (cancellation included).
+ */
+export async function startScan(host: string, portSpec: string, timeoutMs: number): Promise<string> {
+  if (app.scan) return 'un test est déjà en cours'
+  const id = crypto.randomUUID()
+  app.scan = { id, host, done: 0, total: 0, results: [] }
+  try {
+    recordReport('ports', await api.PortScan(id, host, portSpec, timeoutMs))
+    return ''
+  } catch (e) {
+    return errorMessage(e)
+  } finally {
+    if (app.scan?.id === id) app.scan = null
+  }
+}
+
+export async function cancelScan() {
+  if (!app.scan) return
+  try {
+    await api.PortScanCancel(app.scan.id)
+  } catch (e) {
+    toast('Annulation impossible', errorMessage(e), 'error')
   }
 }
 
@@ -230,6 +291,13 @@ export async function init() {
     toast('Mise à jour disponible', `NetKit ${info.latest} est disponible. Voir les réglages.`, 'info', 10000)
   })
   events.on('notification', ({ title, body }) => toast(title, body, 'info'))
+  events.on('ports:progress', ({ scanId, done, total, result }) => {
+    const sc = app.scan
+    if (!sc || sc.id !== scanId) return
+    sc.done = Math.max(sc.done, done)
+    sc.total = total
+    sc.results.push(result)
+  })
 
   try {
     setMonitors(await api.ListMonitors())

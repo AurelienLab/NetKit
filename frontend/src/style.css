@@ -537,3 +537,26 @@ dl.sheet dd {
   min-width: 0;
   overflow-wrap: anywhere;
 }
+
+/* ---------- Active tools (v0.3.0) ---------- */
+
+/* Discreet warning line under the title of a page that opens connections to the target. */
+.active-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.active-note > .icon {
+  color: var(--warning);
+}
+
+/* Checkbox with its label, inline in a form. */
+.toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}

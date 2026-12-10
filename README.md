@@ -2,7 +2,11 @@
 
 Boîte à outils réseau et OSINT personnelle, en application de bureau pour macOS et Windows.
 Elle regroupe des outils du quotidien : propagation DNS multi-résolveurs, ping ICMP ou TCP, inspecteur DNS,
-whois / RDAP (domaine, IP, ASN) et certificat TLS. D'autres suivront (HTTP, ports, carte OSINT).
+whois / RDAP (domaine, IP, ASN), certificat TLS, chaîne de redirections HTTP avec en-têtes de sécurité, calcul de
+sous-réseaux et test de ports TCP. Une carte OSINT suivra.
+
+Les outils actifs (HTTP, test de ports) n'ouvrent des connexions vers une cible que sur votre action, en TCP connect,
+sans paquet brut ni donnée envoyée. Ne testez que des hôtes que vous administrez ou êtes autorisé à sonder.
 Construite avec Wails v2 : backend Go, interface Svelte 5 / TypeScript.
 Aucun agent en arrière-plan ni démarrage au login : une surveillance ne vit que tant que la fenêtre est ouverte.
 Outil personnel, distribué via les GitHub Releases de ce dépôt, sans signature Apple ni Microsoft.
@@ -78,7 +82,7 @@ du frontend à chaque push et pull request.
 
 ```
 main.go, app.go        point d'entrée Wails et façade exposée au frontend
-internal/              cœur, configuration, modules (dnsprop, ping, dnsinspect, whois, tlscert), mise à jour
+internal/              cœur, configuration, modules (dnsprop, ping, dnsinspect, whois, tlscert, httpcheck, ports), mise à jour
 frontend/              interface Svelte 5 + Vite + TypeScript
 build/                 ressources de packaging (icône, Info.plist, installeur NSIS)
 .github/workflows/     CI et release

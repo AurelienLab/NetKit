@@ -47,8 +47,18 @@
       desc: 'Chaîne, expiration, protocole et chiffrement négociés.',
       icon: 'lock',
     },
-    { title: 'HTTP & redirections', desc: 'Chaîne de redirections et en-têtes.', icon: 'redirect' },
-    { title: 'Ports & sous-réseaux', desc: 'Calcul CIDR et test de ports.', icon: 'ports' },
+    {
+      page: 'http',
+      title: 'HTTP & redirections',
+      desc: 'Chaîne de redirections, en-têtes de réponse et en-têtes de sécurité.',
+      icon: 'redirect',
+    },
+    {
+      page: 'ports',
+      title: 'Ports & sous-réseaux',
+      desc: 'Calcul et découpage CIDR hors ligne, test de ports TCP.',
+      icon: 'ports',
+    },
     { title: 'Carte OSINT', desc: 'Sources passives autour d’un domaine.', icon: 'map' },
   ]
 
@@ -60,6 +70,8 @@
     dnsinspect: 'Inspecteur DNS',
     whois: 'Whois & RDAP',
     tls: 'Certificat TLS',
+    http: 'HTTP & redirections',
+    ports: 'Test de ports',
     app: 'NetKit',
   }
 </script>

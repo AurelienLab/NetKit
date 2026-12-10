@@ -22,6 +22,8 @@
     download: 'M12 4v11m-4.5-4.5L12 15l4.5-4.5M5 20h14',
     bell: 'M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15L6 16Zm4 4h4',
     chevron: 'M9 6l6 6-6 6',
+    'arrow-down': 'M12 4v16m-6-6 6 6 6-6',
+    calc: 'M6 3h12v18H6zM9 7h6M9 12h.01M12 12h.01M15 12h.01M9 16h.01M12 16h.01M15 16h.01',
     copy: 'M9 9h11v11H9zM5 15H4V4h11v1',
     shield: 'M12 3 5 6v5c0 4.5 3 8.3 7 10 4-1.7 7-5.5 7-10V6l-7-3Zm-3 9 2 2 4-4',
     external: 'M14 4h6v6M20 4l-9 9M18 14v6H4V6h6',

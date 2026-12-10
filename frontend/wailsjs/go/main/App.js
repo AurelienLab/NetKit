@@ -6,6 +6,14 @@ export function ApplyUpdate() {
   return window['go']['main']['App']['ApplyUpdate']();
 }
 
+export function CIDRInfo(arg1) {
+  return window['go']['main']['App']['CIDRInfo'](arg1);
+}
+
+export function CIDRSplit(arg1, arg2) {
+  return window['go']['main']['App']['CIDRSplit'](arg1, arg2);
+}
+
 export function CheckUpdate() {
   return window['go']['main']['App']['CheckUpdate']();
 }
@@ -38,6 +46,10 @@ export function GetVersion() {
   return window['go']['main']['App']['GetVersion']();
 }
 
+export function HTTPInspect(arg1, arg2) {
+  return window['go']['main']['App']['HTTPInspect'](arg1, arg2);
+}
+
 export function ListMonitors() {
   return window['go']['main']['App']['ListMonitors']();
 }
@@ -48,6 +60,14 @@ export function PingStart(arg1, arg2, arg3, arg4) {
 
 export function PingStats(arg1) {
   return window['go']['main']['App']['PingStats'](arg1);
+}
+
+export function PortScan(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['PortScan'](arg1, arg2, arg3, arg4);
+}
+
+export function PortScanCancel(arg1) {
+  return window['go']['main']['App']['PortScanCancel'](arg1);
 }
 
 export function RemoveMonitor(arg1) {

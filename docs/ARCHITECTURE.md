@@ -12,8 +12,10 @@ internal/modules/ping        ping ICMP (pro-bing) ou TCP, flux de paquets et sta
 internal/modules/dnsinspect  inspecteur DNS : tous les enregistrements d'un domaine en une passe (v0.2.0)
 internal/modules/whois       whois / RDAP : domaine, IP, ASN (v0.2.0)
 internal/modules/tlscert     certificat TLS : chaîne, validité, protocole négocié (v0.2.0)
+internal/modules/httpcheck   HTTP : chaîne de redirections, en-têtes, en-têtes de sécurité (v0.3.0, actif)
+internal/modules/ports       calcul CIDR (hors ligne) et test de ports TCP connect (v0.3.0, actif)
 internal/update              vérification et application des mises à jour (GitHub Releases, go-selfupdate)
-frontend/                    Svelte 5 + Vite + TS ; pages Home, DnsPropagation, Ping, DnsInspector, Whois, TlsCert, Settings
+frontend/                    Svelte 5 + Vite + TS ; pages Home, DnsPropagation, Ping, DnsInspector, Whois, TlsCert, HttpCheck, Ports, Settings
 .github/workflows            build macOS (.app, .dmg ou .zip) et Windows (installeur NSIS, .zip) sur tag
 ```
 
@@ -65,6 +67,15 @@ Les trois méthodes ci-dessus bloquent le temps de la requête (délai global 15
 uniquement pour une entrée invalide ou un échec total ; un échec partiel (un type DNS en erreur, un certificat
 invalide) est décrit dans le rapport, pas en erreur. Le frontend mémorise les rapports de la session.
 
+```go
+// Outils actifs v0.3.0 : ils ouvrent des connexions vers la cible, uniquement sur action explicite de l'utilisateur
+HTTPInspect(rawURL string, opts httpcheck.Options) (httpcheck.Report, error)   // délai global 30 s
+CIDRInfo(input string) (ports.Info, error)                                    // calcul pur, aucun réseau
+CIDRSplit(cidr string, newPrefix int) ([]string, error)                       // au plus 1024 sous-réseaux
+PortScan(scanID, host, portSpec string, timeoutMs int) (ports.ScanReport, error) // bloque jusqu'à la fin ou l'annulation
+PortScanCancel(scanID string)
+```
+
 ## Contrat d'événements (Wails `EventsEmit` → `EventsOn` côté JS)
 
 | Événement           | Données                                   | Quand |
@@ -75,6 +86,7 @@ invalide) est décrit dans le rapport, pas en erreur. Le frontend mémorise les 
 | `ping:stats`        | `{ monitorId: string, stats: ping.Stats }`   | au plus une fois par seconde |
 | `update:available`  | `update.Info`                             | au démarrage si une version plus récente existe |
 | `notification`      | `{ title: string, body: string }`         | miroir de chaque notification native, pour un toast dans l'UI |
+| `ports:progress`    | `{ scanId: string, done: number, total: number, result: PortResult }` | à chaque port testé pendant un `PortScan` |
 
 ## Types (JSON tel que vu par le frontend ; tags `json` en camelCase)
 
@@ -126,6 +138,25 @@ type TLSCert = { subject: string; subjectOrg: string; issuer: string; issuerOrg:
 type TLSReport = { at: string; host: string; port: number; serverName: string; ip: string; protocol: string;
   cipher: string; alpn: string; ocspStapled: boolean; chain: TLSCert[]; valid: boolean; verifyError: string;
   hostnameMatch: boolean; selfSigned: boolean; expired: boolean; daysLeft: number; handshakeMs: number }
+
+// httpcheck
+type HTTPOptions = { method: "GET" | "HEAD"; followRedirects: boolean; maxRedirects: number; browserUA: boolean;
+  insecureTLS: boolean }
+type HTTPHop = { url: string; ip: string; status: number; statusText: string; protocol: string; tls: boolean;
+  location: string; redirect: boolean; rttMs: number; headers: Record<string, string>; server: string;
+  contentType: string; contentLength: number; title: string }
+type SecurityHeaders = { hsts: string; csp: string; xFrameOptions: string; xContentTypeOptions: string;
+  referrerPolicy: string; permissionsPolicy: string; score: number }   // score = nombre d'en-têtes présents, 0 à 6
+type HTTPReport = { at: string; url: string; finalUrl: string; hops: HTTPHop[]; totalMs: number;
+  redirectLoop: boolean; tooManyRedirects: boolean; security: SecurityHeaders; error: string }
+
+// ports
+type CIDRInfo = { input: string; cidr: string; version: 4 | 6; prefix: number; address: string; network: string;
+  broadcast: string; firstHost: string; lastHost: string; hosts: string; netmask: string; wildcard: string;
+  netmaskBinary: string; class: string; scope: string }  // hosts en chaîne (IPv6 dépasse Number) ; scope : "public" | "privé" | "bouclage" | "lien local" | "multicast" | "réservé" | "partagé" | "documentation"
+type PortResult = { port: number; state: "open" | "closed" | "filtered"; service: string; rttMs: number }
+type ScanReport = { scanId: string; at: string; host: string; ip: string; spec: string; total: number; done: number;
+  open: number; closed: number; filtered: number; results: PortResult[]; durationMs: number; cancelled: boolean }
 ```
 
 ## Règles métier
@@ -216,6 +247,47 @@ Certificat TLS (`tlscert`, une seule connexion sortante en lecture vers la cible
 - Tests unitaires : serveur `httptest.NewTLSServer` auto-signé (selfSigned, valid=false), certificat expiré
   généré à la volée, extraction des champs.
 
+HTTP & redirections (`httpcheck`, actif : une requête HTTP par saut vers la cible, sur action explicite)
+- `rawURL` sans schéma → `https://` ajouté. Méthode `GET` par défaut (`HEAD` sur option ; certains serveurs répondent
+  405, le rapport le montre). Le corps est lu jusqu'à 64 Ko puis abandonné ; si `Content-Type` est HTML, `title` =
+  contenu de `<title>` (espaces normalisés, 200 caractères max).
+- Redirections suivies manuellement (client `CheckRedirect` qui refuse) pour capturer chaque saut : `location`
+  résolu contre l'URL du saut. `followRedirects: false` → un seul saut. `maxRedirects` 1..20, 10 par défaut ;
+  dépassement → `tooManyRedirects: true`. Une URL déjà vue dans la chaîne → `redirectLoop: true`, arrêt.
+  `redirect` = statut 3xx avec `Location`.
+- `headers` : en-têtes de réponse du saut, clés en minuscules, valeurs multiples jointes par `, `. `protocol` =
+  `HTTP/1.1` ou `HTTP/2.0`. `tls` = schéma https. `ip` = adresse jointe (via `httptrace`). `rttMs` = de l'envoi à la
+  fin des en-têtes.
+- `User-Agent` : `NetKit/<version>` par défaut ; `browserUA: true` envoie un UA de navigateur générique (Chrome
+  récent) et `Accept` / `Accept-Language` correspondants, pour voir ce qu'un navigateur verrait. `insecureTLS` ignore la
+  vérification du certificat (le rapport reste honnête : aucun masquage ailleurs). Pas de cookies conservés entre les
+  sauts, pas de cache, pas de proxy système autre que celui de l'environnement. Délai 10 s par saut, 30 s au total.
+- `security` : lu sur la réponse finale (dernier saut), valeurs brutes (vide si absent) de `Strict-Transport-Security`,
+  `Content-Security-Policy` (ou `-Report-Only`, marqué « (report-only) » en suffixe), `X-Frame-Options`,
+  `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy` ; `score` = nombre d'en-têtes présents.
+- `error` dans le rapport quand un saut échoue (DNS, connexion, délai) ; les sauts réussis restent listés. Retour
+  `error` Go seulement pour une URL invalide. Tests unitaires avec `httptest` : chaîne de 3 redirections, boucle, dépassement,
+  HEAD 405, en-têtes de sécurité, titre HTML, échec de connexion.
+
+Ports & sous-réseaux (`ports`)
+- `CIDRInfo` (hors ligne) : accepte `10.0.0.0/8`, `192.168.1.10/24`, `192.168.1.10 255.255.255.0`, une IP seule (/32
+  ou /128), IPv6 `2001:db8::/32`. `network` et `broadcast` de l'IPv4 ; en IPv6, `broadcast` vide, `firstHost` =
+  réseau, `lastHost` = dernière adresse. IPv4 /31 et /32 : `firstHost`/`lastHost` = bornes, `hosts` = 2 et 1.
+  `hosts` = adresses utilisables en chaîne décimale (IPv4 : taille − 2 sauf /31 /32). `class` A..E pour IPv4 (vide en v6).
+  `scope` selon les plages RFC 1918 / 4193 / 1122 / 3927 / 4291 / 5771 / 6598 (CGNAT → « partagé »).
+- `CIDRSplit(cidr, newPrefix)` : sous-réseaux de taille `newPrefix` dans `cidr`, `newPrefix` > préfixe et au plus 1024 résultats, sinon erreur.
+- `PortScan` (actif : TCP connect uniquement, jamais de SYN brut, aucune donnée envoyée après connexion, pas de bannière) :
+  `portSpec` = liste `22,80,443,8000-8100` ou mot-clé `courants` (21, 22, 23, 25, 53, 80, 110, 143, 443, 465, 587, 993, 995,
+  1433, 3306, 3389, 5432, 5900, 6379, 8080, 8443, 27017) ; au plus 1024 ports par scan, sinon erreur. `host` résolu une
+  fois (`ip` dans le rapport, première adresse). Concurrence 64, `timeoutMs` 200..5000 (défaut 1500).
+  `state` : `open` si connexion établie (fermée aussitôt), `closed` sur refus (RST), `filtered` sur délai ou autre erreur.
+  `service` : nom IANA usuel depuis une table statique d'une centaine d'entrées, vide sinon.
+- Un événement `ports:progress` par port testé, dans l'ordre d'achèvement ; `results` du rapport final triés par port.
+  `PortScanCancel` arrête les connexions en attente ; le rapport revient avec `cancelled: true` et ce qui a été testé.
+  Les scans en cours sont annulés à la fermeture de la fenêtre. Un `scanID` déjà actif → erreur.
+- Tests unitaires : parsing du `portSpec` (bornes, doublons, limite), `CIDRInfo` v4/v6 avec cas /31, /32, /128, classes et
+  portées, `CIDRSplit`, scan sur 127.0.0.1 avec un listener ouvert, un port fermé et annulation.
+
 Fenêtre
 - 1280×860 par défaut, min 960×640, titre « NetKit ». À la fermeture, si `Manager.ActiveCount() > 0`, boîte de
   dialogue native « Des surveillances sont en cours. Quitter quand même ? » ; annuler garde la fenêtre.
@@ -228,8 +300,8 @@ Fenêtre
   Police Inter pour l'interface, JetBrains Mono pour toute donnée réseau, via des piles de polices système
   (`Inter, system-ui, sans-serif` et `"JetBrains Mono", ui-monospace, Menlo, Consolas, monospace`) : aucun téléchargement ni appel réseau au runtime.
 - Structure : barre latérale à gauche (logo, navigation Accueil / Propagation DNS / Ping & traceroute /
-  Inspecteur DNS / Whois & RDAP / Certificat TLS / Réglages, section « Autres outils » grisée « bientôt » pour
-  HTTP & redirections, Ports & sous-réseaux, Carte OSINT, badge « N surveillances actives »), contenu à droite.
+  Inspecteur DNS / Whois & RDAP / Certificat TLS / HTTP & redirections / Ports & sous-réseaux / Réglages, section
+  « Autres outils » grisée « bientôt » pour Carte OSINT, badge « N surveillances actives »), contenu à droite.
 - Pages : `Home` (moniteurs en cours sous forme de cartes, catalogue, journal des dernières exécutions en
   mémoire), `DnsPropagation` (formulaire, 4 compteurs, tableau des résolveurs, courbe de convergence SVG),
   `Ping` (formulaire, 5 compteurs, graphe de latence SVG des 120 derniers paquets, bandeau « ICMP indisponible,
@@ -247,8 +319,22 @@ Fenêtre
   (dernier rapport par outil et historique des 20 dernières requêtes, cliquable pour réafficher) ; chaque
   requête terminée ajoute une entrée au journal de `Home`. La copie passe par `runtime.ClipboardSetText`
   sous Wails, `navigator.clipboard` sinon.
+- Pages v0.3.0, même grammaire. Chaque page d'outil actif porte sous son titre une ligne d'avertissement discrète
+  « Outil actif : des connexions sont ouvertes vers la cible à votre demande. » `HttpCheck` : URL, méthode GET/HEAD,
+  interrupteurs « Suivre les redirections » (avec nombre max) / « Se présenter comme un navigateur » / « Ignorer les
+  erreurs TLS », bouton « Analyser » ; frise des sauts (statut coloré 2xx vert, 3xx info, 4xx orange, 5xx rouge, flèche
+  vers le suivant, URL, IP, protocole, temps), compteurs sauts / temps total / statut final / score sécurité sur 6 ;
+  panneau « En-têtes de sécurité » avec présence et valeur ; tableau des en-têtes de la réponse finale (dépliable par
+  saut) ; bouton « Copier en curl » (commande équivalente, `-I` pour HEAD, `-L` si suivi, `-A` si UA navigateur, `-k` si
+  insecure). `Ports` : deux volets. « Sous-réseaux » : champ unique recalculé à la saisie (sans bouton), fiche
+  `CIDRInfo` en mono, découpage optionnel (nouveau préfixe → liste, bouton « Copier »). « Test de ports » : hôte, champ
+  ports avec raccourcis « Courants » et « 1-1024 », délai, bouton « Tester » qui devient « Annuler » pendant le scan
+  (`scanId` généré côté frontend avec `crypto.randomUUID()`), barre de progression alimentée par `ports:progress`,
+  compteurs ouverts / fermés / filtrés, tableau trié ouverts d'abord avec service et temps, filtre « ouverts seulement ».
+  `PageName` ajoute `http`, `ports`. Historique de session et journal comme en v0.2.0 (`app.reports.http`,
+  `app.reports.ports` pour les scans ; le calcul CIDR n'est pas journalisé).
 - `frontend/src/lib/api.ts` encapsule les bindings `../wailsjs/go/main/App` et `../wailsjs/runtime`. Quand
   `window.go` est absent (page ouverte dans un navigateur via `npm run dev`), il bascule sur un mock qui simule
-  une propagation et un ping, et renvoie des rapports plausibles pour l'inspecteur DNS, le whois et le TLS,
-  pour pouvoir développer et vérifier l'UI sans Wails.
+  une propagation et un ping, et renvoie des rapports plausibles pour l'inspecteur DNS, le whois, le TLS, l'analyse
+  HTTP et le scan de ports (avec progression simulée), pour pouvoir développer et vérifier l'UI sans Wails.
 - Un toast en bas à droite affiche chaque événement `notification`.

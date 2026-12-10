@@ -2,6 +2,7 @@
 // When the page runs outside Wails (plain browser via `npm run dev`), a full mock is used instead.
 
 import type {
+  CIDRInfo,
   Config,
   DNSRecord,
   DNSReport,
@@ -11,11 +12,18 @@ import type {
   DNSTypeResult,
   EventMap,
   EventName,
+  HTTPHop,
+  HTTPOptions,
+  HTTPReport,
   MonitorInfo,
   Packet,
   PingProto,
   PingStats,
+  PortResult,
+  PortState,
   Resolver,
+  ScanReport,
+  SecurityHeaders,
   TLSCert,
   TLSReport,
   UpdateInfo,
@@ -50,6 +58,16 @@ export interface Backend {
   WhoisLookup(query: string): Promise<WhoisReport>
   /** port 0 = 443, serverName "" = host. */
   TLSInspect(host: string, port: number, serverName: string): Promise<TLSReport>
+
+  /** Active tools (v0.3.0): they open connections to the target, on explicit user action only. */
+  HTTPInspect(rawURL: string, opts: HTTPOptions): Promise<HTTPReport>
+  /** Pure computation, no network. */
+  CIDRInfo(input: string): Promise<CIDRInfo>
+  /** At most 1024 subnets. */
+  CIDRSplit(cidr: string, newPrefix: number): Promise<string[]>
+  /** Blocks until the end or cancellation; progress through `ports:progress`. */
+  PortScan(scanId: string, host: string, portSpec: string, timeoutMs: number): Promise<ScanReport>
+  PortScanCancel(scanId: string): Promise<void>
 }
 
 type Handler<E extends EventName> = (data: EventMap[E]) => void
@@ -129,6 +147,18 @@ function wailsBackend(): Backend {
     DNSInspect: call('DNSInspect'),
     WhoisLookup: call('WhoisLookup'),
     TLSInspect: call('TLSInspect'),
+    HTTPInspect: async (rawURL: string, opts: HTTPOptions) => {
+      const r = await callWails<HTTPReport>('HTTPInspect', rawURL, opts)
+      return { ...r, hops: r.hops ?? [] }
+    },
+    CIDRInfo: call('CIDRInfo'),
+    CIDRSplit: async (cidr: string, newPrefix: number) =>
+      (await callWails<string[] | null>('CIDRSplit', cidr, newPrefix)) ?? [],
+    PortScan: async (scanId: string, host: string, portSpec: string, timeoutMs: number) => {
+      const r = await callWails<ScanReport>('PortScan', scanId, host, portSpec, timeoutMs)
+      return { ...r, results: r.results ?? [] }
+    },
+    PortScanCancel: call('PortScanCancel'),
   } as Backend
 }
 
@@ -568,6 +598,425 @@ function mockTLS(input: string, port: number, serverName: string): TLSReport {
   }
 }
 
+/* --- Active tools (v0.3.0) --------------------------------------- */
+
+/** Generic browser User-Agent (recent Chrome), as sent by `browserUA`; also used for the curl equivalent. */
+export const BROWSER_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+
+const STATUS_TEXT: Record<number, string> = {
+  200: 'OK',
+  301: 'Moved Permanently',
+  302: 'Found',
+  307: 'Temporary Redirect',
+  308: 'Permanent Redirect',
+  405: 'Method Not Allowed',
+}
+
+function mockSecurity(h: number, https: boolean): SecurityHeaders {
+  const sec: SecurityHeaders = {
+    hsts: https && h % 4 !== 0 ? 'max-age=31536000; includeSubDomains' : '',
+    csp: h % 3 === 0 ? "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'" : h % 3 === 1 ? "default-src 'self' (report-only)" : '',
+    xFrameOptions: h % 5 !== 0 ? 'SAMEORIGIN' : '',
+    xContentTypeOptions: 'nosniff',
+    referrerPolicy: h % 2 === 0 ? 'strict-origin-when-cross-origin' : '',
+    permissionsPolicy: h % 7 === 0 ? 'camera=(), microphone=(), geolocation=()' : '',
+    score: 0,
+  }
+  sec.score = [sec.hsts, sec.csp, sec.xFrameOptions, sec.xContentTypeOptions, sec.referrerPolicy, sec.permissionsPolicy].filter(
+    Boolean,
+  ).length
+  return sec
+}
+
+function mockHTTP(rawURL: string, opts: HTTPOptions): HTTPReport {
+  let input = rawURL.trim()
+  if (!input) throw 'URL vide'
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(input)) input = `https://${input}`
+  let start: URL
+  try {
+    start = new URL(input)
+  } catch {
+    throw `URL invalide : ${rawURL.trim()}`
+  }
+  if (start.protocol !== 'http:' && start.protocol !== 'https:') throw `schéma non pris en charge : ${start.protocol.replace(':', '')}`
+  const host = start.hostname
+  const h = hash(host)
+  const max = Math.min(20, Math.max(1, opts.maxRedirects || 10))
+  const report: HTTPReport = {
+    at: nowISO(),
+    url: start.href,
+    finalUrl: '',
+    hops: [],
+    totalMs: 0,
+    redirectLoop: false,
+    tooManyRedirects: false,
+    security: { hsts: '', csp: '', xFrameOptions: '', xContentTypeOptions: '', referrerPolicy: '', permissionsPolicy: '', score: 0 },
+    error: '',
+  }
+  if (/down/.test(host)) {
+    report.error = `connexion impossible à ${host} : délai dépassé (10 s)`
+    report.totalMs = 10_000
+    return report
+  }
+
+  /** Next URL in the simulated chain, or '' for the final 200. */
+  const nextOf = (u: URL, i: number): string => {
+    if (/loop/.test(host)) return u.hostname.startsWith('www.') ? `https://${host}/` : `https://www.${host}/`
+    if (/many/.test(host)) return `https://${host}/etape/${i + 1}`
+    if (u.protocol === 'http:') return `https://${u.host}${u.pathname}${u.search}`
+    if (!u.hostname.startsWith('www.') && h % 3 !== 0) return `https://www.${u.host}${u.pathname}${u.search}`
+    return ''
+  }
+
+  const seen = new Set<string>()
+  let cur = start
+  for (let i = 0; ; i++) {
+    seen.add(cur.href)
+    const next = nextOf(cur, i)
+    const https = cur.protocol === 'https:'
+    const ip = /^\d+\.\d+\.\d+\.\d+$/.test(cur.hostname) ? cur.hostname : `203.0.113.${10 + (hash(cur.hostname) % 200)}`
+    const rttMs = round1(rand(25, 160))
+    const server = pick(['nginx', 'cloudflare', 'Apache', 'envoy'], h)
+    const headers: Record<string, string> = {
+      date: new Date().toUTCString(),
+      server,
+    }
+    let status: number
+    let contentType = ''
+    let title = ''
+    let contentLength = 0
+    if (next) {
+      status = /loop/.test(host) ? 302 : cur.protocol === 'http:' ? 301 : /many/.test(host) ? 307 : 308
+      headers.location = next
+      headers['content-type'] = 'text/html; charset=utf-8'
+      headers['content-length'] = '162'
+      contentType = headers['content-type']
+      contentLength = 162
+    } else if (opts.method === 'HEAD' && /nohead/.test(host)) {
+      status = 405
+      headers.allow = 'GET, POST'
+      headers['content-length'] = '0'
+    } else {
+      status = 200
+      contentType = 'text/html; charset=utf-8'
+      contentLength = 18_000 + (h % 40_000)
+      headers['content-type'] = contentType
+      headers['content-length'] = String(contentLength)
+      headers['cache-control'] = 'max-age=600'
+      headers.vary = 'Accept-Encoding'
+      headers.etag = `"${(h % 0xffffff).toString(16)}-${(h % 977).toString(16)}"`
+      if (opts.method === 'GET') {
+        const site = host.replace(/^www\./, '')
+        title = opts.browserUA ? `${site} · Accueil` : `${site} · Accueil (version légère)`
+      }
+    }
+    const final = !next
+    const sec = final ? mockSecurity(h, https) : null
+    if (sec) {
+      if (sec.hsts) headers['strict-transport-security'] = sec.hsts
+      if (sec.csp.endsWith(' (report-only)')) headers['content-security-policy-report-only'] = sec.csp.replace(' (report-only)', '')
+      else if (sec.csp) headers['content-security-policy'] = sec.csp
+      if (sec.xFrameOptions) headers['x-frame-options'] = sec.xFrameOptions
+      if (sec.xContentTypeOptions) headers['x-content-type-options'] = sec.xContentTypeOptions
+      if (sec.referrerPolicy) headers['referrer-policy'] = sec.referrerPolicy
+      if (sec.permissionsPolicy) headers['permissions-policy'] = sec.permissionsPolicy
+    }
+    const hop: HTTPHop = {
+      url: cur.href,
+      ip,
+      status,
+      statusText: STATUS_TEXT[status] ?? '',
+      protocol: https && h % 4 !== 1 ? 'HTTP/2.0' : 'HTTP/1.1',
+      tls: https,
+      location: next,
+      redirect: !!next,
+      rttMs,
+      headers,
+      server,
+      contentType,
+      contentLength,
+      title,
+    }
+    report.hops.push(hop)
+    report.totalMs += rttMs
+    report.finalUrl = cur.href
+    if (!next) break
+    if (!opts.followRedirects) break
+    const target = new URL(next, cur)
+    if (seen.has(target.href)) {
+      report.redirectLoop = true
+      break
+    }
+    if (i + 1 > max) {
+      report.tooManyRedirects = true
+      break
+    }
+    cur = target
+  }
+  // Security headers are read on the last hop only.
+  const hd = report.hops[report.hops.length - 1].headers
+  const csp = hd['content-security-policy'] ?? (hd['content-security-policy-report-only'] ? `${hd['content-security-policy-report-only']} (report-only)` : '')
+  const sec: SecurityHeaders = {
+    hsts: hd['strict-transport-security'] ?? '',
+    csp,
+    xFrameOptions: hd['x-frame-options'] ?? '',
+    xContentTypeOptions: hd['x-content-type-options'] ?? '',
+    referrerPolicy: hd['referrer-policy'] ?? '',
+    permissionsPolicy: hd['permissions-policy'] ?? '',
+    score: 0,
+  }
+  sec.score = [sec.hsts, sec.csp, sec.xFrameOptions, sec.xContentTypeOptions, sec.referrerPolicy, sec.permissionsPolicy].filter(Boolean).length
+  report.security = sec
+  report.totalMs = round1(report.totalMs)
+  return report
+}
+
+/* CIDR math, IPv4 and IPv6, on bigint. */
+
+type ParsedIP = { version: 4 | 6; value: bigint; bits: number }
+
+function parseIPv4(s: string): bigint | null {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s)
+  if (!m) return null
+  let v = 0n
+  for (const part of m.slice(1)) {
+    if (part.length > 1 && part.startsWith('0')) return null
+    const n = Number(part)
+    if (n > 255) return null
+    v = (v << 8n) | BigInt(n)
+  }
+  return v
+}
+
+function parseIPv6(s: string): bigint | null {
+  if (!/^[0-9a-f:.]+$/i.test(s) || !s.includes(':')) return null
+  let str = s
+  // Embedded IPv4 tail (::ffff:192.0.2.1).
+  const v4 = /(\d+\.\d+\.\d+\.\d+)$/.exec(str)
+  if (v4) {
+    const n = parseIPv4(v4[1])
+    if (n === null) return null
+    str = str.slice(0, -v4[1].length) + `${(n >> 16n).toString(16)}:${(n & 0xffffn).toString(16)}`
+  }
+  const halves = str.split('::')
+  if (halves.length > 2) return null
+  const head = halves[0] ? halves[0].split(':') : []
+  const tail = halves.length === 2 && halves[1] ? halves[1].split(':') : []
+  const missing = 8 - head.length - tail.length
+  if (halves.length === 1 ? missing !== 0 : missing < 1) return null
+  const groups = [...head, ...Array(halves.length === 2 ? missing : 0).fill('0'), ...tail]
+  let v = 0n
+  for (const g of groups) {
+    if (!/^[0-9a-f]{1,4}$/i.test(g)) return null
+    v = (v << 16n) | BigInt(parseInt(g, 16))
+  }
+  return v
+}
+
+function parseIP(s: string): ParsedIP | null {
+  const v4 = parseIPv4(s)
+  if (v4 !== null) return { version: 4, value: v4, bits: 32 }
+  const v6 = parseIPv6(s)
+  if (v6 !== null) return { version: 6, value: v6, bits: 128 }
+  return null
+}
+
+function formatIPv4(v: bigint): string {
+  return [24n, 16n, 8n, 0n].map((sh) => String((v >> sh) & 255n)).join('.')
+}
+
+/** RFC 5952 text form: lower case, longest run of zero groups compressed. */
+function formatIPv6(v: bigint): string {
+  const groups = Array.from({ length: 8 }, (_, i) => Number((v >> BigInt(112 - i * 16)) & 0xffffn))
+  let best = -1
+  let bestLen = 1
+  for (let i = 0; i < 8; ) {
+    if (groups[i] !== 0) {
+      i++
+      continue
+    }
+    let j = i
+    while (j < 8 && groups[j] === 0) j++
+    if (j - i > bestLen) {
+      best = i
+      bestLen = j - i
+    }
+    i = j
+  }
+  const hex = groups.map((g) => g.toString(16))
+  if (best < 0) return hex.join(':')
+  return `${hex.slice(0, best).join(':')}::${hex.slice(best + bestLen).join(':')}`
+}
+
+const formatIP = (version: 4 | 6, v: bigint) => (version === 4 ? formatIPv4(v) : formatIPv6(v))
+const maskOf = (bits: number, prefix: number) => ((1n << BigInt(bits)) - 1n) ^ ((1n << BigInt(bits - prefix)) - 1n)
+
+type Range = { net: string; prefix: number; scope: string }
+const SCOPES_V4: Range[] = [
+  { net: '127.0.0.0', prefix: 8, scope: 'bouclage' },
+  { net: '10.0.0.0', prefix: 8, scope: 'privé' },
+  { net: '172.16.0.0', prefix: 12, scope: 'privé' },
+  { net: '192.168.0.0', prefix: 16, scope: 'privé' },
+  { net: '100.64.0.0', prefix: 10, scope: 'partagé' },
+  { net: '169.254.0.0', prefix: 16, scope: 'lien local' },
+  { net: '224.0.0.0', prefix: 4, scope: 'multicast' },
+  { net: '192.0.2.0', prefix: 24, scope: 'documentation' },
+  { net: '198.51.100.0', prefix: 24, scope: 'documentation' },
+  { net: '203.0.113.0', prefix: 24, scope: 'documentation' },
+  { net: '0.0.0.0', prefix: 8, scope: 'réservé' },
+  { net: '240.0.0.0', prefix: 4, scope: 'réservé' },
+]
+const SCOPES_V6: Range[] = [
+  { net: '::1', prefix: 128, scope: 'bouclage' },
+  { net: '::', prefix: 128, scope: 'réservé' },
+  { net: '2001:db8::', prefix: 32, scope: 'documentation' },
+  { net: 'fe80::', prefix: 10, scope: 'lien local' },
+  { net: 'fc00::', prefix: 7, scope: 'privé' },
+  { net: 'ff00::', prefix: 8, scope: 'multicast' },
+  { net: '2000::', prefix: 3, scope: 'public' },
+]
+
+function scopeOf(ip: ParsedIP): string {
+  const table = ip.version === 4 ? SCOPES_V4 : SCOPES_V6
+  for (const r of table) {
+    const net = parseIP(r.net)!.value
+    const mask = maskOf(ip.bits, r.prefix)
+    if ((ip.value & mask) === net) return r.scope
+  }
+  return ip.version === 4 ? 'public' : 'réservé'
+}
+
+function classOf(v: bigint): string {
+  const first = Number(v >> 24n)
+  if (first < 128) return 'A'
+  if (first < 192) return 'B'
+  if (first < 224) return 'C'
+  if (first < 240) return 'D'
+  return 'E'
+}
+
+/** Parses "a.b.c.d/n", "a.b.c.d m.m.m.m", a bare IP or "v6/n". */
+function parseCIDR(input: string): { ip: ParsedIP; prefix: number } {
+  const s = input.trim()
+  if (!s) throw 'entrée vide'
+  const m = /^([^\s/]+)(?:\s*\/\s*(\d{1,3})|\s+(\d+\.\d+\.\d+\.\d+))?$/.exec(s)
+  if (!m) throw `format non reconnu : ${s} (exemples : 10.0.0.0/8, 192.168.1.10 255.255.255.0, 2001:db8::/32)`
+  const ip = parseIP(m[1])
+  if (!ip) throw `adresse IP invalide : ${m[1]}`
+  let prefix = ip.bits
+  if (m[2] !== undefined) {
+    prefix = Number(m[2])
+    if (prefix > ip.bits) throw `préfixe invalide : /${m[2]} (0 à ${ip.bits} en IPv${ip.version})`
+  } else if (m[3] !== undefined) {
+    if (ip.version !== 4) throw 'un masque décimal ne s’applique qu’à une adresse IPv4'
+    const mask = parseIPv4(m[3])
+    if (mask === null) throw `masque invalide : ${m[3]}`
+    const bin = mask.toString(2).padStart(32, '0')
+    if (!/^1*0*$/.test(bin)) throw `masque non contigu : ${m[3]}`
+    prefix = bin.indexOf('0') < 0 ? 32 : bin.indexOf('0')
+  }
+  return { ip, prefix }
+}
+
+function mockCIDRInfo(input: string): CIDRInfo {
+  const { ip, prefix } = parseCIDR(input)
+  const { version, bits, value } = ip
+  const mask = maskOf(bits, prefix)
+  const wild = ((1n << BigInt(bits)) - 1n) ^ mask
+  const net = value & mask
+  const last = net | wild
+  const size = 1n << BigInt(bits - prefix)
+  let first = net
+  let lastHost = last
+  let hosts = size
+  if (version === 4 && prefix < 31) {
+    first = net + 1n
+    lastHost = last - 1n
+    hosts = size - 2n
+  }
+  const fmt = (v: bigint) => formatIP(version, v)
+  return {
+    input: input.trim(),
+    cidr: `${fmt(net)}/${prefix}`,
+    version,
+    prefix,
+    address: fmt(value),
+    network: fmt(net),
+    broadcast: version === 4 ? fmt(last) : '',
+    firstHost: fmt(first),
+    lastHost: fmt(lastHost),
+    hosts: hosts.toString(),
+    netmask: fmt(mask),
+    wildcard: fmt(wild),
+    netmaskBinary:
+      version === 4
+        ? mask
+            .toString(2)
+            .padStart(32, '0')
+            .replace(/(.{8})(?!$)/g, '$1.')
+        : '',
+    class: version === 4 ? classOf(value) : '',
+    scope: scopeOf(ip),
+  }
+}
+
+function mockCIDRSplit(cidr: string, newPrefix: number): string[] {
+  const { ip, prefix } = parseCIDR(cidr)
+  if (!Number.isInteger(newPrefix) || newPrefix <= prefix || newPrefix > ip.bits) {
+    throw `le nouveau préfixe doit être compris entre /${prefix + 1} et /${ip.bits}`
+  }
+  const count = 1n << BigInt(newPrefix - prefix)
+  if (count > 1024n) throw `trop de sous-réseaux : ${count.toString()} (1024 au plus)`
+  const net = ip.value & maskOf(ip.bits, prefix)
+  const step = 1n << BigInt(ip.bits - newPrefix)
+  const out: string[] = []
+  for (let i = 0n; i < count; i++) out.push(`${formatIP(ip.version, net + i * step)}/${newPrefix}`)
+  return out
+}
+
+/* Port scan */
+
+const COMMON_PORTS = [
+  21, 22, 23, 25, 53, 80, 110, 143, 443, 465, 587, 993, 995, 1433, 3306, 3389, 5432, 5900, 6379, 8080, 8443, 27017,
+]
+
+const MOCK_SERVICES: Record<number, string> = {
+  20: 'ftp-data', 21: 'ftp', 22: 'ssh', 23: 'telnet', 25: 'smtp', 53: 'domain', 67: 'dhcp', 69: 'tftp', 80: 'http',
+  88: 'kerberos', 110: 'pop3', 111: 'sunrpc', 119: 'nntp', 123: 'ntp', 135: 'msrpc', 137: 'netbios-ns', 139: 'netbios-ssn',
+  143: 'imap', 161: 'snmp', 389: 'ldap', 443: 'https', 445: 'microsoft-ds', 465: 'smtps', 514: 'syslog', 587: 'submission',
+  631: 'ipp', 636: 'ldaps', 873: 'rsync', 993: 'imaps', 995: 'pop3s', 1080: 'socks', 1194: 'openvpn', 1433: 'ms-sql-s',
+  1521: 'oracle', 1723: 'pptp', 1883: 'mqtt', 2049: 'nfs', 3000: 'ppp', 3306: 'mysql', 3389: 'ms-wbt-server',
+  5060: 'sip', 5432: 'postgresql', 5672: 'amqp', 5900: 'vnc', 6379: 'redis', 8000: 'http-alt', 8080: 'http-proxy',
+  8443: 'https-alt', 9000: 'cslistener', 9200: 'elasticsearch', 11211: 'memcache', 27017: 'mongodb',
+}
+
+/** "22,80,443,8000-8100" or "courants" → sorted unique ports. */
+function parsePortSpec(spec: string): number[] {
+  const s = spec.trim().toLowerCase()
+  if (!s) throw 'aucun port indiqué'
+  if (s === 'courants') return [...COMMON_PORTS]
+  const set = new Set<number>()
+  for (const raw of s.split(',')) {
+    const item = raw.trim()
+    if (!item) continue
+    const m = /^(\d+)(?:\s*-\s*(\d+))?$/.exec(item)
+    if (!m) throw `élément de ports invalide : « ${item} »`
+    const a = Number(m[1])
+    const b = m[2] !== undefined ? Number(m[2]) : a
+    if (a < 1 || b > 65535 || a > 65535) throw `port hors limites : « ${item} » (1 à 65535)`
+    if (a > b) throw `plage inversée : « ${item} »`
+    if (b - a >= 1024 || set.size + (b - a + 1) > 4096) throw 'trop de ports : 1024 au plus par test'
+    for (let p = a; p <= b; p++) set.add(p)
+  }
+  if (!set.size) throw 'aucun port indiqué'
+  if (set.size > 1024) throw `trop de ports : ${set.size} (1024 au plus par test)`
+  return [...set].sort((x, y) => x - y)
+}
+
+const MOCK_OPEN = new Set([22, 80, 443, 8080])
+const MOCK_FILTERED = new Set([135, 139, 445, 3389, 1433])
+
 function mockBackendAndEvents(): { backend: Backend; events: Events } {
   const listeners = new Map<string, Set<(d: unknown) => void>>()
   const emit = <E extends EventName>(name: E, data: EventMap[E]) => {
@@ -737,6 +1186,8 @@ function mockBackendAndEvents(): { backend: Backend; events: Events } {
     }, intervalMs)
   }
 
+  const scans = new Map<string, { cancelled: boolean }>()
+
   const backend: Backend = {
     async GetVersion() {
       return 'dev'
@@ -877,6 +1328,78 @@ function mockBackendAndEvents(): { backend: Backend; events: Events } {
       await delay(rand(300, 900))
       if (/injoignable|timeout/i.test(host)) throw `connexion impossible à ${host.trim()}:${port || 443} : délai dépassé (8 s)`
       return mockTLS(host, port, serverName)
+    },
+    async HTTPInspect(rawURL, opts) {
+      const report = mockHTTP(rawURL, opts)
+      await delay(report.totalMs ? Math.min(report.totalMs + rand(100, 300), 2500) : 1200)
+      return report
+    },
+    async CIDRInfo(input) {
+      return mockCIDRInfo(input)
+    },
+    async CIDRSplit(cidr, newPrefix) {
+      return mockCIDRSplit(cidr, newPrefix)
+    },
+    async PortScan(scanId, host, portSpec, timeoutMs) {
+      const target = host.trim().toLowerCase()
+      if (!target) throw 'hôte vide'
+      if (/\s|\//.test(target)) throw `hôte invalide : ${host.trim()}`
+      if (!Number.isInteger(timeoutMs) || timeoutMs < 200 || timeoutMs > 5000) throw 'délai invalide : 200 à 5000 ms'
+      if (scans.has(scanId)) throw `test déjà en cours : ${scanId}`
+      const ports = parsePortSpec(portSpec)
+      await delay(rand(80, 200))
+      if (/inconnu|nxdomain/.test(target)) throw `résolution impossible : ${target}`
+      const ctl = { cancelled: false }
+      scans.set(scanId, ctl)
+      const started = Date.now()
+      const ip = parseIP(target)?.value !== undefined ? target : `203.0.113.${10 + (hash(target) % 200)}`
+      const down = /down/.test(target)
+      const results: PortResult[] = []
+      // Completion order: answers first, time-outs a little later.
+      const order = [...ports].sort((a, b) => (MOCK_FILTERED.has(a) ? 1 : 0) - (MOCK_FILTERED.has(b) ? 1 : 0))
+      try {
+        for (const port of order) {
+          if (ctl.cancelled) break
+          await delay(15)
+          if (ctl.cancelled) break
+          const state: PortState =
+            down || MOCK_FILTERED.has(port) || hash(`${target}:${port}`) % 41 === 0
+              ? 'filtered'
+              : MOCK_OPEN.has(port)
+                ? 'open'
+                : 'closed'
+          const result: PortResult = {
+            port,
+            state,
+            service: MOCK_SERVICES[port] ?? '',
+            rttMs: state === 'filtered' ? timeoutMs : round1(rand(state === 'open' ? 12 : 8, 45)),
+          }
+          results.push(result)
+          emit('ports:progress', { scanId, done: results.length, total: ports.length, result })
+        }
+      } finally {
+        scans.delete(scanId)
+      }
+      const count = (st: PortState) => results.filter((r) => r.state === st).length
+      return {
+        scanId,
+        at: nowISO(),
+        host: target,
+        ip,
+        spec: portSpec.trim(),
+        total: ports.length,
+        done: results.length,
+        open: count('open'),
+        closed: count('closed'),
+        filtered: count('filtered'),
+        results: results.sort((a, b) => a.port - b.port),
+        durationMs: Date.now() - started,
+        cancelled: ctl.cancelled,
+      }
+    },
+    async PortScanCancel(scanId) {
+      const ctl = scans.get(scanId)
+      if (ctl) ctl.cancelled = true
     },
   }
 

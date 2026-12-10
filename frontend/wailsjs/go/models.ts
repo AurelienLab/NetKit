@@ -288,6 +288,140 @@ export namespace dnsprop {
 
 }
 
+export namespace httpcheck {
+	
+	export class Hop {
+	    url: string;
+	    ip: string;
+	    status: number;
+	    statusText: string;
+	    protocol: string;
+	    tls: boolean;
+	    location: string;
+	    redirect: boolean;
+	    rttMs: number;
+	    headers: Record<string, string>;
+	    server: string;
+	    contentType: string;
+	    contentLength: number;
+	    title: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new Hop(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.url = source["url"];
+	        this.ip = source["ip"];
+	        this.status = source["status"];
+	        this.statusText = source["statusText"];
+	        this.protocol = source["protocol"];
+	        this.tls = source["tls"];
+	        this.location = source["location"];
+	        this.redirect = source["redirect"];
+	        this.rttMs = source["rttMs"];
+	        this.headers = source["headers"];
+	        this.server = source["server"];
+	        this.contentType = source["contentType"];
+	        this.contentLength = source["contentLength"];
+	        this.title = source["title"];
+	    }
+	}
+	export class Options {
+	    method: string;
+	    followRedirects: boolean;
+	    maxRedirects: number;
+	    browserUA: boolean;
+	    insecureTLS: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new Options(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.method = source["method"];
+	        this.followRedirects = source["followRedirects"];
+	        this.maxRedirects = source["maxRedirects"];
+	        this.browserUA = source["browserUA"];
+	        this.insecureTLS = source["insecureTLS"];
+	    }
+	}
+	export class SecurityHeaders {
+	    hsts: string;
+	    csp: string;
+	    xFrameOptions: string;
+	    xContentTypeOptions: string;
+	    referrerPolicy: string;
+	    permissionsPolicy: string;
+	    score: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new SecurityHeaders(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.hsts = source["hsts"];
+	        this.csp = source["csp"];
+	        this.xFrameOptions = source["xFrameOptions"];
+	        this.xContentTypeOptions = source["xContentTypeOptions"];
+	        this.referrerPolicy = source["referrerPolicy"];
+	        this.permissionsPolicy = source["permissionsPolicy"];
+	        this.score = source["score"];
+	    }
+	}
+	export class Report {
+	    // Go type: time
+	    at: any;
+	    url: string;
+	    finalUrl: string;
+	    hops: Hop[];
+	    totalMs: number;
+	    redirectLoop: boolean;
+	    tooManyRedirects: boolean;
+	    security: SecurityHeaders;
+	    error: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new Report(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.at = this.convertValues(source["at"], null);
+	        this.url = source["url"];
+	        this.finalUrl = source["finalUrl"];
+	        this.hops = this.convertValues(source["hops"], Hop);
+	        this.totalMs = source["totalMs"];
+	        this.redirectLoop = source["redirectLoop"];
+	        this.tooManyRedirects = source["tooManyRedirects"];
+	        this.security = this.convertValues(source["security"], SecurityHeaders);
+	        this.error = source["error"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+
+}
+
 export namespace ping {
 	
 	export class Stats {
@@ -323,6 +457,124 @@ export namespace ping {
 	        this.jitterMs = source["jitterMs"];
 	        this.consecutiveLost = source["consecutiveLost"];
 	    }
+	}
+
+}
+
+export namespace ports {
+	
+	export class Info {
+	    input: string;
+	    cidr: string;
+	    version: number;
+	    prefix: number;
+	    address: string;
+	    network: string;
+	    broadcast: string;
+	    firstHost: string;
+	    lastHost: string;
+	    hosts: string;
+	    netmask: string;
+	    wildcard: string;
+	    netmaskBinary: string;
+	    class: string;
+	    scope: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new Info(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.input = source["input"];
+	        this.cidr = source["cidr"];
+	        this.version = source["version"];
+	        this.prefix = source["prefix"];
+	        this.address = source["address"];
+	        this.network = source["network"];
+	        this.broadcast = source["broadcast"];
+	        this.firstHost = source["firstHost"];
+	        this.lastHost = source["lastHost"];
+	        this.hosts = source["hosts"];
+	        this.netmask = source["netmask"];
+	        this.wildcard = source["wildcard"];
+	        this.netmaskBinary = source["netmaskBinary"];
+	        this.class = source["class"];
+	        this.scope = source["scope"];
+	    }
+	}
+	export class PortResult {
+	    port: number;
+	    state: string;
+	    service: string;
+	    rttMs: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new PortResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.port = source["port"];
+	        this.state = source["state"];
+	        this.service = source["service"];
+	        this.rttMs = source["rttMs"];
+	    }
+	}
+	export class ScanReport {
+	    scanId: string;
+	    // Go type: time
+	    at: any;
+	    host: string;
+	    ip: string;
+	    spec: string;
+	    total: number;
+	    done: number;
+	    open: number;
+	    closed: number;
+	    filtered: number;
+	    results: PortResult[];
+	    durationMs: number;
+	    cancelled: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new ScanReport(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.scanId = source["scanId"];
+	        this.at = this.convertValues(source["at"], null);
+	        this.host = source["host"];
+	        this.ip = source["ip"];
+	        this.spec = source["spec"];
+	        this.total = source["total"];
+	        this.done = source["done"];
+	        this.open = source["open"];
+	        this.closed = source["closed"];
+	        this.filtered = source["filtered"];
+	        this.results = this.convertValues(source["results"], PortResult);
+	        this.durationMs = source["durationMs"];
+	        this.cancelled = source["cancelled"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 
 }

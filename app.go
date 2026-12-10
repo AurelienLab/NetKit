@@ -15,7 +15,9 @@ import (
 	"NetKit/internal/core"
 	"NetKit/internal/modules/dnsinspect"
 	"NetKit/internal/modules/dnsprop"
+	"NetKit/internal/modules/httpcheck"
 	"NetKit/internal/modules/ping"
+	"NetKit/internal/modules/ports"
 	"NetKit/internal/modules/tlscert"
 	"NetKit/internal/modules/whois"
 	"NetKit/internal/update"
@@ -43,6 +45,7 @@ type App struct {
 	manager  *core.Manager
 	updater  *update.Updater
 	whois    *whois.Client
+	scanner  *ports.Scanner
 }
 
 // NewApp wires the core services. The UI context arrives later in startup.
@@ -65,6 +68,7 @@ func NewApp(version string) *App {
 		return update.Settings{Repo: c.GitHubRepo, Token: c.GitHubToken}
 	})
 	a.whois = whois.NewClient(appName + "/" + version)
+	a.scanner = ports.NewScanner(core.EmitterFunc(a.emit))
 	return a
 }
 
@@ -136,6 +140,7 @@ func (a *App) beforeClose(ctx context.Context) bool {
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	a.scanner.CancelAll()
 	a.manager.StopAll()
 }
 
@@ -287,6 +292,26 @@ func (a *App) TLSInspect(host string, port int, serverName string) (tlscert.Repo
 	defer cancel()
 	return tlscert.Inspect(ctx, host, port, serverName)
 }
+
+// ---- Active tools (v0.3.0): they open connections to the target on explicit user action.
+
+func (a *App) HTTPInspect(rawURL string, opts httpcheck.Options) (httpcheck.Report, error) {
+	ctx, cancel := context.WithTimeout(a.context(), 30*time.Second)
+	defer cancel()
+	return httpcheck.Inspect(ctx, rawURL, opts, appName+"/"+a.version)
+}
+
+func (a *App) CIDRInfo(input string) (ports.Info, error) { return ports.CIDRInfo(input) }
+
+func (a *App) CIDRSplit(cidr string, newPrefix int) ([]string, error) {
+	return ports.CIDRSplit(cidr, newPrefix)
+}
+
+func (a *App) PortScan(scanID, host, portSpec string, timeoutMs int) (ports.ScanReport, error) {
+	return a.scanner.Scan(a.context(), scanID, host, portSpec, timeoutMs)
+}
+
+func (a *App) PortScanCancel(scanID string) { a.scanner.Cancel(scanID) }
 
 // ---- Update
 
