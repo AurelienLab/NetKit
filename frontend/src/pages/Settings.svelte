@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import Icon from '../lib/Icon.svelte'
-  import { api, errorMessage } from '../lib/api'
+  import { api, errorMessage, openURL } from '../lib/api'
   import { app, toast } from '../lib/state.svelte'
   import { dateTime } from '../lib/format'
   import type { Config } from '../lib/types'
@@ -9,6 +9,7 @@
   let version = $state('')
   let cfg = $state<Config | null>(null)
   let showToken = $state(false)
+  let showOtxKey = $state(false)
   let saving = $state(false)
   let checking = $state(false)
   let installing = $state(false)
@@ -24,7 +25,9 @@
       version = '?'
     }
     try {
-      cfg = await api.GetConfig()
+      const c = await api.GetConfig()
+      // Configs saved before v0.5.0 have no OTX key.
+      cfg = { ...c, otxApiKey: c.otxApiKey ?? '' }
     } catch (e) {
       formError = `Lecture de la configuration impossible : ${errorMessage(e)}`
     }
@@ -83,6 +86,7 @@
         ...cfg,
         githubRepo: cfg.githubRepo.trim(),
         githubToken: cfg.githubToken.trim(),
+        otxApiKey: cfg.otxApiKey.trim(),
         dnsIntervalSec: Math.round(cfg.dnsIntervalSec),
         pingIntervalMs: Math.round(cfg.pingIntervalMs),
       })
@@ -201,6 +205,37 @@
         </label>
       </section>
 
+      <section class="panel" aria-labelledby="osint-title">
+        <h2 id="osint-title">Carte OSINT</h2>
+        <div class="grid">
+          <label class="field">
+            <span>Clé API OTX (facultative)</span>
+            <span class="row token">
+              <input
+                type={showOtxKey ? 'text' : 'password'}
+                class="mono grow"
+                bind:value={cfg.otxApiKey}
+                autocomplete="off"
+                spellcheck="false"
+                aria-describedby="otx-help"
+              />
+              <button
+                type="button"
+                class="btn icon-btn"
+                aria-label={showOtxKey ? 'Masquer la clé' : 'Afficher la clé'}
+                onclick={() => (showOtxKey = !showOtxKey)}
+              >
+                <Icon name={showOtxKey ? 'eye-off' : 'eye'} size={16} />
+              </button>
+            </span>
+          </label>
+          <p id="otx-help" class="help muted">
+            Débloque le DNS passif d’AlienVault OTX dans la carte OSINT. Clé gratuite sur
+            <button type="button" class="link" onclick={() => openURL('https://otx.alienvault.com')}>otx.alienvault.com</button>.
+          </p>
+        </div>
+      </section>
+
       <section class="panel" aria-labelledby="notif-title">
         <h2 id="notif-title">Notifications</h2>
         <div class="row between">
@@ -296,6 +331,23 @@
   }
   .footer {
     justify-content: flex-end;
+  }
+  .help {
+    align-self: end;
+    margin: 0 0 8px;
+    font-size: 12.5px;
+    line-height: 1.5;
+  }
+  .link {
+    padding: 0;
+    font: inherit;
+    color: var(--info);
+    background: none;
+    border: none;
+    cursor: pointer;
+  }
+  .link:hover {
+    text-decoration: underline;
   }
   .form-error {
     color: var(--error);

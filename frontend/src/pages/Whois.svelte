@@ -4,7 +4,7 @@
   import { api, errorMessage, openURL } from '../lib/api'
   import { app, copyText, currentReport, recordReport, takePrefill, toast } from '../lib/state.svelte'
   import { age, day, daysUntil, num, relDays, time } from '../lib/format'
-  import type { WhoisKind } from '../lib/types'
+  import { TARGET_KIND_LABEL as kindLabel } from '../lib/target'
 
   // A pivot from another tool prefills the input once, without running the query.
   let query = $state(takePrefill('whois'))
@@ -14,8 +14,6 @@
   const slot = $derived(app.reports.whois)
   const report = $derived(currentReport('whois'))
   const expiresIn = $derived(report?.domain ? daysUntil(report.domain.expires) : null)
-
-  const kindLabel: Record<WhoisKind, string> = { domain: 'Domaine', ip: 'Adresse IP', asn: 'ASN' }
 
   async function lookup(e: SubmitEvent) {
     e.preventDefault()

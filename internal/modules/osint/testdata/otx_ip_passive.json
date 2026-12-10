@@ -1,0 +1,7 @@
+{"passive_dns":[
+ {"address":"192.0.2.10","first":"2022-01-01T00:00:00","last":"2024-01-01T00:00:00","hostname":"shared-a.example","record_type":"A"},
+ {"address":"192.0.2.10","first":"2021-01-01T00:00:00","last":"2024-01-01T00:00:00","hostname":"API.netkit.test.","record_type":"A"},
+ {"address":"192.0.2.10","first":"2020-01-01T00:00:00","last":"2020-06-01T00:00:00","hostname":"old.example","record_type":"A"},
+ {"address":"192.0.2.10","first":"2020-01-01T00:00:00","last":"2020-06-01T00:00:00","hostname":"192.0.2.10","record_type":"A"},
+ {"address":"192.0.2.10","first":"2020-01-01T00:00:00","last":"2020-06-01T00:00:00","hostname":"localhost","record_type":"A"}
+],"count":5}

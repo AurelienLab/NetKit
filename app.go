@@ -71,7 +71,9 @@ func NewApp(version string) *App {
 	})
 	a.whois = whois.NewClient(appName + "/" + version)
 	a.scanner = ports.NewScanner(core.EmitterFunc(a.emit))
-	a.mapper = osint.NewMapper(core.EmitterFunc(a.emit), appName+"/"+version)
+	a.mapper = osint.NewMapper(core.EmitterFunc(a.emit), appName+"/"+version, func() string {
+		return a.config().OTXAPIKey
+	})
 	return a
 }
 
@@ -161,6 +163,7 @@ func (a *App) GetConfig() config.Config { return a.config() }
 func (a *App) SaveConfig(cfg config.Config) error {
 	cfg.GitHubRepo = strings.TrimSpace(cfg.GitHubRepo)
 	cfg.GitHubToken = strings.TrimSpace(cfg.GitHubToken)
+	cfg.OTXAPIKey = strings.TrimSpace(cfg.OTXAPIKey)
 	if a.store == nil {
 		return errors.New("fichier de configuration indisponible")
 	}
@@ -319,8 +322,8 @@ func (a *App) PortScanCancel(scanID string) { a.scanner.Cancel(scanID) }
 
 // ---- OSINT map (v0.4.0): passive sources only, never the discovered hosts.
 
-func (a *App) OSINTMap(runID, domain string, opts osint.Options) (osint.Graph, error) {
-	return a.mapper.Map(a.context(), runID, domain, opts)
+func (a *App) OSINTMap(runID, target string, opts osint.Options) (osint.Graph, error) {
+	return a.mapper.Map(a.context(), runID, target, opts)
 }
 
 func (a *App) OSINTCancel(runID string) { a.mapper.Cancel(runID) }

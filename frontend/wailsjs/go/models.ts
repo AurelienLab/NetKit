@@ -7,6 +7,7 @@ export namespace config {
 	    notifications: boolean;
 	    dnsIntervalSec: number;
 	    pingIntervalMs: number;
+	    otxApiKey: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new Config(source);
@@ -20,6 +21,7 @@ export namespace config {
 	        this.notifications = source["notifications"];
 	        this.dnsIntervalSec = source["dnsIntervalSec"];
 	        this.pingIntervalMs = source["pingIntervalMs"];
+	        this.otxApiKey = source["otxApiKey"];
 	    }
 	}
 
@@ -486,6 +488,8 @@ export namespace osint {
 	    runId: string;
 	    // Go type: time
 	    at: any;
+	    target: string;
+	    kind: string;
 	    domain: string;
 	    nodes: Node[];
 	    edges: Edge[];
@@ -493,6 +497,7 @@ export namespace osint {
 	    durationMs: number;
 	    cancelled: boolean;
 	    truncated: boolean;
+	    limits: string[];
 	
 	    static createFrom(source: any = {}) {
 	        return new Graph(source);
@@ -502,6 +507,8 @@ export namespace osint {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.runId = source["runId"];
 	        this.at = this.convertValues(source["at"], null);
+	        this.target = source["target"];
+	        this.kind = source["kind"];
 	        this.domain = source["domain"];
 	        this.nodes = this.convertValues(source["nodes"], Node);
 	        this.edges = this.convertValues(source["edges"], Edge);
@@ -509,6 +516,7 @@ export namespace osint {
 	        this.durationMs = source["durationMs"];
 	        this.cancelled = source["cancelled"];
 	        this.truncated = source["truncated"];
+	        this.limits = source["limits"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {

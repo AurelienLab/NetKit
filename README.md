@@ -3,9 +3,11 @@
 Boîte à outils réseau et OSINT personnelle, en application de bureau pour macOS et Windows.
 Elle regroupe des outils du quotidien : propagation DNS multi-résolveurs, ping ICMP ou TCP, inspecteur DNS,
 whois / RDAP (domaine, IP, ASN), certificat TLS, chaîne de redirections HTTP avec en-têtes de sécurité, calcul de
-sous-réseaux, test de ports TCP, et une carte OSINT d'un domaine (sous-domaines, IP, ASN) construite à partir de
-sources passives et gratuites : journaux de transparence des certificats (crt.sh), AlienVault OTX, HackerTarget,
-Shodan InternetDB, DNS et Team Cymru. La carte ne contacte jamais les hôtes découverts.
+sous-réseaux, test de ports TCP, et une carte OSINT qui part d'un domaine, d'une IP ou d'un ASN (sous-domaines,
+domaines hébergés, IP, ASN, préfixes annoncés) construite à partir de sources passives et gratuites : journaux de
+transparence des certificats (crt.sh), AlienVault OTX, HackerTarget, Shodan InternetDB, RIPEstat, DNS et Team Cymru.
+La carte ne contacte jamais les hôtes découverts. Une clé API OTX gratuite, facultative, se saisit dans les réglages
+pour débloquer le DNS passif ; HackerTarget limite ses requêtes gratuites à quelques dizaines par jour.
 
 Les outils actifs (HTTP, test de ports) n'ouvrent des connexions vers une cible que sur votre action, en TCP connect,
 sans paquet brut ni donnée envoyée. Ne testez que des hôtes que vous administrez ou êtes autorisé à sonder.

@@ -107,8 +107,8 @@ func (r *run) resolve(ctx context.Context) {
 	}
 	hosts := g.hostsByName()
 	if len(hosts) > r.opts.MaxHosts {
+		g.limit(fmt.Sprintf("Résolution limitée à %d hôtes sur %d", r.opts.MaxHosts, len(hosts)))
 		hosts = hosts[:r.opts.MaxHosts]
-		g.truncated = true
 	}
 	g.mu.Unlock()
 	for _, h := range extra {
@@ -126,12 +126,18 @@ func (r *run) resolve(ctx context.Context) {
 
 // resolveHost queries A, AAAA and CNAME of host and records the answers.
 func (r *run) resolveHost(ctx context.Context, host string) {
+	r.resolveHostTypes(ctx, host, dns.TypeA, dns.TypeAAAA, dns.TypeCNAME)
+}
+
+// resolveHostTypes queries the given types of host and records the answers.
+func (r *run) resolveHostTypes(ctx context.Context, host string, types ...uint16) {
 	var (
 		ips   []netip.Addr
 		cname string
 	)
 	fqdn := dns.Fqdn(host)
-	for _, qt := range []uint16{dns.TypeA, dns.TypeAAAA, dns.TypeCNAME} {
+	withCNAME := slices.Contains(types, dns.TypeCNAME)
+	for _, qt := range types {
 		ans, err := r.m.query(ctx, host, qt)
 		if err != nil {
 			continue
@@ -147,7 +153,7 @@ func (r *run) resolveHost(ctx context.Context, host string) {
 					ips = append(ips, ip)
 				}
 			case *dns.CNAME:
-				if cname == "" && strings.EqualFold(v.Hdr.Name, fqdn) {
+				if cname == "" && withCNAME && strings.EqualFold(v.Hdr.Name, fqdn) {
 					cname, _ = normalizeHost(v.Target)
 				}
 			}
@@ -181,15 +187,163 @@ func (r *run) resolveHost(ctx context.Context, host string) {
 	}
 }
 
-// enrich adds PTR, origin ASN, InternetDB and OTX facts to the IPs.
+// enrichPlan selects the lookups made on one IP.
+type enrichPlan struct {
+	ptr  bool // reverse DNS
+	idb  bool // InternetDB
+	otx  bool // OTX general (pulses)
+	ripe bool // RIPEstat network-info when Cymru has no origin
+}
+
+// enrichResult reports what the lookups on one IP gave.
+type enrichResult struct {
+	idb      *idbInfo // nil when not asked, 404 or failed
+	idbErr   error
+	asn      string // "AS<n>" or empty
+	asnName  string
+	ripeUsed bool // RIPEstat was queried
+	ripeOK   bool // RIPEstat gave the origin
+	ripeErr  error
+}
+
+// enrichIP looks up PTR, origin ASN, InternetDB and OTX facts of the IP
+// node s and writes them into the graph.
+func (r *run) enrichIP(ctx context.Context, s string, p enrichPlan) enrichResult {
+	var res enrichResult
+	ip, err := netip.ParseAddr(s)
+	if err != nil {
+		return res
+	}
+	facts := map[string]string{}
+	var asnName, country, rir string
+	flagged, ripeSource := false, false
+
+	if p.ptr {
+		if ans, err := r.m.query(ctx, ptrName(ip), dns.TypePTR); err == nil {
+			var ptrs []string
+			for _, rr := range ans {
+				if ptr, ok := rr.(*dns.PTR); ok {
+					if h, ok := normalizeHost(ptr.Ptr); ok {
+						ptrs = append(ptrs, h)
+					}
+				}
+			}
+			if len(ptrs) > 0 {
+				facts["ptr"] = strings.Join(ptrs, ", ")
+			}
+		}
+	}
+	if r.m.originASN != nil {
+		if n, name, prefix, cc, reg, err := r.m.originASN(ctx, ip); err == nil && n > 0 {
+			res.asn, asnName, country, rir = "AS"+strconv.Itoa(n), name, cc, reg
+			if prefix != "" {
+				facts["prefix"] = prefix
+			}
+		}
+	}
+	if res.asn == "" && p.ripe && ctx.Err() == nil {
+		res.ripeUsed = true
+		asn, prefix, err := r.m.fetchNetworkInfo(ctx, ip)
+		switch {
+		case err != nil:
+			res.ripeErr = err
+		case asn > 0 || prefix != "":
+			res.ripeOK, ripeSource = true, true
+			if prefix != "" {
+				facts["prefix"] = prefix
+			}
+			if asn > 0 {
+				res.asn = "AS" + strconv.Itoa(asn)
+				if r.m.asInfo != nil {
+					asnName, country, rir, _ = r.m.asInfo(ctx, asn)
+				}
+			}
+		}
+	}
+	if res.asn != "" {
+		facts["asn"] = res.asn
+		if asnName != "" {
+			facts["asnName"] = asnName
+		}
+	}
+	res.asnName = asnName
+	if p.idb {
+		body, err := r.m.get(ctx, r.m.idbBase+"/"+ip.String())
+		switch {
+		case err == nil:
+			if d, perr := parseInternetDB(body); perr == nil {
+				res.idb = &d
+			} else {
+				res.idbErr = perr
+			}
+		case errors.Is(err, errNotFound):
+		default:
+			res.idbErr = err
+		}
+	}
+	if p.otx {
+		family := "IPv4"
+		if ip.Is6() {
+			family = "IPv6"
+		}
+		if body, err := r.m.getOTX(ctx, r.m.otxBase+"/api/v1/indicators/"+family+"/"+ip.String()+"/general"); err == nil {
+			if n, err := parseOTXGeneral(body); err == nil {
+				facts["pulses"] = strconv.Itoa(n)
+				flagged = n > 0
+			}
+		}
+	}
+
+	g := r.g
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	n := g.nodes[s]
+	for k, v := range facts {
+		n.Data[k] = v
+	}
+	if res.idb != nil {
+		res.idb.apply(n)
+		addSource(n, SourceInternetDB)
+	}
+	if flagged {
+		n.Flagged = true
+		addSource(n, SourceOTX)
+	}
+	if ripeSource {
+		addSource(n, SourceRIPEstat)
+	}
+	if res.asn != "" {
+		a := g.node(res.asn, KindASN, res.asn)
+		if ripeSource {
+			addSource(a, SourceRIPEstat)
+		} else {
+			addSource(a, SourceDNS)
+		}
+		if asnName != "" {
+			a.Data["name"] = asnName
+		}
+		if country != "" {
+			a.Data["country"] = country
+		}
+		if rir != "" {
+			a.Data["rir"] = rir
+		}
+		g.edge(s, res.asn, EdgeASN)
+	}
+	return res
+}
+
+// enrich adds PTR, origin ASN, InternetDB and OTX facts to the IPs of a
+// domain map.
 func (r *run) enrich(ctx context.Context) {
 	g := r.g
 	g.mu.Lock()
 	ips := g.ipsByShare()
-	g.mu.Unlock()
 	if len(ips) > MaxEnrichedIPs {
+		g.limit(fmt.Sprintf("%d IP enrichies sur %d", MaxEnrichedIPs, len(ips)))
 		ips = ips[:MaxEnrichedIPs]
 	}
+	g.mu.Unlock()
 	useIDB := r.enabled(SourceInternetDB)
 	otxSet := map[string]bool{}
 	if r.enabled(SourceOTX) {
@@ -211,93 +365,13 @@ func (r *run) enrich(ctx context.Context) {
 	total := len(ips)
 	r.progress(StageEnrich, 0, total, fmt.Sprintf("Enrichissement de %d IP", total))
 	forEach(ctx, ips, EnrichConcurrency, func(s string) {
-		ip, err := netip.ParseAddr(s)
-		if err != nil {
-			return
-		}
-		facts := map[string]string{}
-		var asnID, asnName, country, rir string
-		flagged := false
-
-		if ans, err := r.m.query(ctx, ptrName(ip), dns.TypePTR); err == nil {
-			var ptrs []string
-			for _, rr := range ans {
-				if p, ok := rr.(*dns.PTR); ok {
-					if h, ok := normalizeHost(p.Ptr); ok {
-						ptrs = append(ptrs, h)
-					}
-				}
-			}
-			if len(ptrs) > 0 {
-				facts["ptr"] = strings.Join(ptrs, ", ")
-			}
-		}
-		if r.m.originASN != nil {
-			if n, name, prefix, cc, reg, err := r.m.originASN(ctx, ip); err == nil && n > 0 {
-				asnID, asnName, country, rir = "AS"+strconv.Itoa(n), name, cc, reg
-				facts["asn"] = asnID
-				if name != "" {
-					facts["asnName"] = name
-				}
-				if prefix != "" {
-					facts["prefix"] = prefix
-				}
-			}
-		}
-		var idb *idbInfo
-		if useIDB {
-			body, err := r.m.get(ctx, r.m.idbBase+"/"+ip.String())
-			switch {
-			case err == nil:
-				if d, perr := parseInternetDB(body); perr == nil {
-					idb = &d
-					idbHits.Add(1)
-				} else {
-					idbErrs.Add(1)
-					idbLastErr.Store(perr.Error())
-				}
-			case errors.Is(err, errNotFound):
-			default:
-				idbErrs.Add(1)
-				idbLastErr.Store(err.Error())
-			}
-		}
-		if otxSet[s] {
-			if body, err := r.m.get(ctx, r.m.otxBase+"/api/v1/indicators/IPv4/"+ip.String()+"/general"); err == nil {
-				if n, err := parseOTXGeneral(body); err == nil {
-					facts["pulses"] = strconv.Itoa(n)
-					flagged = n > 0
-				}
-			}
-		}
-
-		g.mu.Lock()
-		defer g.mu.Unlock()
-		n := g.nodes[s]
-		for k, v := range facts {
-			n.Data[k] = v
-		}
-		if idb != nil {
-			idb.apply(n)
-			addSource(n, SourceInternetDB)
-		}
-		if flagged {
-			n.Flagged = true
-			addSource(n, SourceOTX)
-		}
-		if asnID != "" {
-			a := g.node(asnID, KindASN, asnID)
-			addSource(a, SourceDNS)
-			if asnName != "" {
-				a.Data["name"] = asnName
-			}
-			if country != "" {
-				a.Data["country"] = country
-			}
-			if rir != "" {
-				a.Data["rir"] = rir
-			}
-			g.edge(s, asnID, EdgeASN)
+		res := r.enrichIP(ctx, s, enrichPlan{ptr: true, idb: useIDB, otx: otxSet[s]})
+		switch {
+		case res.idb != nil:
+			idbHits.Add(1)
+		case res.idbErr != nil:
+			idbErrs.Add(1)
+			idbLastErr.Store(res.idbErr.Error())
 		}
 	}, func(done int) {
 		r.progress(StageEnrich, done, total, fmt.Sprintf("Enrichissement des IP : %d / %d", done, total))

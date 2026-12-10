@@ -2,7 +2,8 @@
 
 import { api, clipboardSet, events, errorMessage } from './api'
 import { daysUntil, num } from './format'
-import { graphCounts } from './osint'
+import { graphCounts, targetTitle } from './osint'
+import { detectTargetKind, normalizeTarget } from './target'
 import type {
   DNSReport,
   DNSRun,
@@ -12,6 +13,7 @@ import type {
   OSINTGraph,
   OSINTOptions,
   OSINTStage,
+  OSINTTargetKind,
   Packet,
   PageName,
   PingStats,
@@ -54,14 +56,16 @@ export type ScanState = { id: string; host: string; done: number; total: number;
 /** OSINT collection in progress, fed by `osint:progress`; stage is '' until the first event. */
 export type OsintRunState = {
   runId: string
-  domain: string
+  /** Starting point (domain, IP or "AS<n>") and its detected kind. */
+  target: string
+  kind: OSINTTargetKind
   stage: OSINTStage | ''
   done: number
   total: number
   message: string
 }
 /** Value handed to a tool page by a pivot, read once when the page mounts. */
-export type Prefill = { dnsinspect?: string; whois?: string; tls?: string }
+export type Prefill = { dnsinspect?: string; whois?: string; tls?: string; osint?: string }
 export type ReportTool = keyof ReportMap
 export type ReportItem<T> = { id: number; at: string; label: string; summary: string; report: T }
 /** Report shown on the page (id of a history item) and the last MAX_REPORTS reports, newest first. */
@@ -181,12 +185,23 @@ export function portsSummary(r: ScanReport): string {
   return r.cancelled ? `${s} · annulé` : s
 }
 
+/**
+ * Journal summary: "37 hôtes · 12 IP · 4 ASN · 2 signalés" for a domain, prefixed by the starting point otherwise:
+ * "IP 203.0.113.5 : 12 domaines · 8 IP · 3 ASN", "AS13335 : 30 préfixes".
+ */
 export function osintSummary(g: OSINTGraph): string {
   const c = graphCounts(g)
-  const parts = [`${num(c.hosts)} hôte${c.hosts > 1 ? 's' : ''}`, `${num(c.ips)} IP`, `${num(c.asns)} ASN`]
-  if (c.flagged) parts.push(`${num(c.flagged)} signalé${c.flagged > 1 ? 's' : ''}`)
+  const s = (n: number, word: string) => `${num(n)} ${word}${n > 1 ? 's' : ''}`
+  const parts =
+    g.kind === 'asn'
+      ? [s(c.prefixes, 'préfixe')]
+      : g.kind === 'ip'
+        ? [s(c.domains, 'domaine'), `${num(c.ips)} IP`, `${num(c.asns)} ASN`]
+        : [s(c.hosts, 'hôte'), `${num(c.ips)} IP`, `${num(c.asns)} ASN`]
+  if (c.flagged) parts.push(s(c.flagged, 'signalé'))
   if (g.cancelled) parts.push('annulé')
-  return parts.join(' · ')
+  const text = parts.join(' · ')
+  return g.kind === 'ip' || g.kind === 'asn' ? `${targetTitle(g)} : ${text}` : text
 }
 
 const reportMeta: { [K in ReportTool]: { label: (r: ReportMap[K]) => string; summary: (r: ReportMap[K]) => string } } = {
@@ -195,7 +210,7 @@ const reportMeta: { [K in ReportTool]: { label: (r: ReportMap[K]) => string; sum
   tls: { label: (r) => `${r.host}:${r.port}`, summary: tlsSummary },
   http: { label: (r) => r.url, summary: httpSummary },
   ports: { label: (r) => r.host, summary: portsSummary },
-  osint: { label: (r) => r.domain, summary: osintSummary },
+  osint: { label: (r) => r.target || r.domain, summary: osintSummary },
 }
 
 let reportSeq = 0
@@ -268,13 +283,16 @@ export async function cancelScan() {
 
 /* ---------- OSINT map ---------- */
 
-/** Runs a passive collection; lives in state so that leaving the page does not lose it. Returns the error or ''. */
-export async function startOsint(domain: string, opts: OSINTOptions): Promise<string> {
+/**
+ * Runs a passive collection from a domain, an IP or an ASN; lives in state so that leaving the page does not
+ * lose it. Returns the error or ''.
+ */
+export async function startOsint(target: string, opts: OSINTOptions): Promise<string> {
   if (app.osint) return 'une collecte est déjà en cours'
   const runId = crypto.randomUUID()
-  app.osint = { runId, domain, stage: '', done: 0, total: 0, message: '' }
+  app.osint = { runId, target: normalizeTarget(target), kind: detectTargetKind(target), stage: '', done: 0, total: 0, message: '' }
   try {
-    recordReport('osint', await api.OSINTMap(runId, domain, opts))
+    recordReport('osint', await api.OSINTMap(runId, target, opts))
     return ''
   } catch (e) {
     return errorMessage(e)
@@ -294,7 +312,10 @@ export async function cancelOsint() {
 
 /* ---------- Pivots between tools ---------- */
 
-/** Opens a tool page with its input prefilled (the page does not run the query by itself). */
+/**
+ * Opens a tool page with its input prefilled. The page does not run the query by itself, except the OSINT map:
+ * its prefill comes from an explicit « Cartographier depuis ce nœud » and starts the collection on mount.
+ */
 export function pivotTo(page: keyof Prefill, value: string) {
   app.prefill[page] = value
   navigate(page)

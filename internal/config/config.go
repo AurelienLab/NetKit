@@ -20,6 +20,8 @@ type Config struct {
 	DNSIntervalSec int `json:"dnsIntervalSec"`
 	// Ping defaults.
 	PingIntervalMs int `json:"pingIntervalMs"`
+	// OTXAPIKey is the optional AlienVault OTX key sent by the OSINT map.
+	OTXAPIKey string `json:"otxApiKey"`
 }
 
 func Default() Config {

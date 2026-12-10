@@ -154,6 +154,24 @@ func parseQuery(q string) (parsedQuery, error) {
 	return parsedQuery{kind: KindDomain, domain: ascii}, nil
 }
 
+// DetectKind classifies query as KindIP, KindASN or KindDomain and returns
+// its normalized form: the address, "AS<n>" or the lowercase ASCII domain.
+// An invalid query returns a French error.
+func DetectKind(query string) (kind, normalized string, err error) {
+	pq, err := parseQuery(query)
+	if err != nil {
+		return "", "", err
+	}
+	switch pq.kind {
+	case KindIP:
+		return KindIP, pq.ip.String(), nil
+	case KindASN:
+		return KindASN, "AS" + strconv.FormatUint(uint64(pq.asn), 10), nil
+	default:
+		return KindDomain, pq.domain, nil
+	}
+}
+
 // Lookup resolves query (domain, IP address or AS number). An error is
 // returned only for an invalid query or when no server could answer.
 func (c *Client) Lookup(ctx context.Context, query string) (Report, error) {

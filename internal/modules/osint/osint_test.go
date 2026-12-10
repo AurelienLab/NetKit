@@ -190,6 +190,7 @@ func testZone(t *testing.T) zone {
 		"ns1.netkit.test. 300 IN A 192.0.2.53",
 		"ns.provider.example. 300 IN A 198.51.100.53",
 		"10.2.0.192.in-addr.arpa. 300 IN PTR web.provider.example.",
+		"shared-a.example. 300 IN A 198.51.100.7", // IP-target tests
 	} {
 		r := rr(t, s)
 		k := strings.ToLower(r.Header().Name) + "/" + dns.TypeToString[r.Header().Rrtype]
@@ -337,7 +338,7 @@ func testMapper(t *testing.T, s *servers, emit *recorder) *Mapper {
 	if emit != nil {
 		em = emit
 	}
-	m := NewMapper(em, "NetKit/test")
+	m := NewMapper(em, "NetKit/test", nil)
 	m.crtshBase, m.otxBase, m.htBase, m.idbBase = s.crt.URL, s.otx.URL, s.ht.URL, s.idb.URL
 	m.resolver = startDNS(t)
 	m.dnsTimeout = 500 * time.Millisecond
@@ -371,7 +372,7 @@ func TestMapEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if g.Cancelled || g.Truncated || g.RunID != "run-1" || g.Domain != testDomain {
+	if g.Cancelled || g.Truncated || g.RunID != "run-1" || g.Domain != testDomain || g.Target != testDomain || g.Kind != KindDomain || g.Limits == nil {
 		t.Errorf("graph header = %+v", g)
 	}
 	if s.badUA {
@@ -380,10 +381,16 @@ func TestMapEndToEnd(t *testing.T) {
 
 	// Sources.
 	wantCounts := map[string]int{SourceCrtsh: 4, SourceOTX: 5, SourceHackerTarget: 3, SourceInternetDB: 1}
-	if len(g.Sources) != 4 {
+	if len(g.Sources) != len(AllSources) {
 		t.Fatalf("sources = %+v", g.Sources)
 	}
 	for i, src := range g.Sources {
+		if src.Name == SourceRIPEstat {
+			if src.Status != StatusSkipped {
+				t.Errorf("ripestat on a domain = %+v", src)
+			}
+			continue
+		}
 		if src.Name != AllSources[i] || src.Status != StatusOK || src.Count != wantCounts[src.Name] || src.Error != "" {
 			t.Errorf("source %+v, want ok/%d", src, wantCounts[src.Name])
 		}
@@ -530,6 +537,7 @@ func TestMapSourceErrors(t *testing.T) {
 		SourceOTX:          {StatusSkipped, ""},
 		SourceHackerTarget: {StatusError, "API count exceeded - Increase Quota with Membership"},
 		SourceInternetDB:   {StatusSkipped, ""},
+		SourceRIPEstat:     {StatusSkipped, ""},
 	}
 	for _, src := range g.Sources {
 		if w := want[src.Name]; src.Status != w[0] || src.Error != w[1] {
@@ -553,8 +561,8 @@ func TestMapTruncated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !g.Truncated {
-		t.Error("expected truncated")
+	if !g.Truncated || !slices.Contains(g.Limits, "Résolution limitée à 50 hôtes sur 63") {
+		t.Errorf("expected truncated, limits = %q", g.Limits)
 	}
 	// MaxHosts is clamped to 50: apex + h00..h48, plus mail, ns1 and the external NS.
 	var resolveTotal int
@@ -586,6 +594,9 @@ func TestMapCancelled(t *testing.T) {
 		t.Error("expected cancelled")
 	}
 	for _, src := range g.Sources {
+		if src.Name == SourceRIPEstat {
+			continue
+		}
 		if src.Status != StatusError || src.Error != "collecte annulée" {
 			t.Errorf("source %+v", src)
 		}
@@ -637,7 +648,7 @@ func TestMapCancelByIDAndDuplicate(t *testing.T) {
 }
 
 func TestMapInvalidDomain(t *testing.T) {
-	m := NewMapper(nil, "")
+	m := NewMapper(nil, "", nil)
 	if _, err := m.Map(context.Background(), "r", "not a domain", Options{}); err == nil {
 		t.Error("expected error")
 	}

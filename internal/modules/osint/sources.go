@@ -3,6 +3,7 @@ package osint
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,14 +26,51 @@ var displayName = map[string]string{
 	SourceOTX:          "AlienVault OTX",
 	SourceHackerTarget: "HackerTarget",
 	SourceInternetDB:   "InternetDB",
+	SourceRIPEstat:     "RIPEstat",
 }
 
 // errNotFound marks an HTTP 404.
 var errNotFound = errors.New("introuvable")
 
+// httpStatusError is a non-200, non-404, non-429 HTTP answer.
+type httpStatusError struct{ code int }
+
+func (e *httpStatusError) Error() string { return fmt.Sprintf("HTTP %d", e.code) }
+
 // get fetches url with the user agent and a per-request timeout. Any status
 // other than 200 is an error; 404 is errNotFound.
 func (m *Mapper) get(ctx context.Context, rawURL string) ([]byte, error) {
+	return m.getWith(ctx, rawURL, nil)
+}
+
+// otxAPIKey returns the configured OTX key, trimmed, or "".
+func (m *Mapper) otxAPIKey() string {
+	if m.otxKey == nil {
+		return ""
+	}
+	return strings.TrimSpace(m.otxKey())
+}
+
+// getOTX fetches an OTX URL, sending the API key when one is configured.
+// HTTP errors are prefixed with "OTX : "; a 403 without key asks for one.
+func (m *Mapper) getOTX(ctx context.Context, rawURL string) ([]byte, error) {
+	key := m.otxAPIKey()
+	var hdr map[string]string
+	if key != "" {
+		hdr = map[string]string{"X-OTX-API-KEY": key}
+	}
+	body, err := m.getWith(ctx, rawURL, hdr)
+	var se *httpStatusError
+	if errors.As(err, &se) {
+		if se.code == http.StatusForbidden && key == "" {
+			return nil, errors.New("OTX : clé API requise (Réglages)")
+		}
+		return nil, fmt.Errorf("OTX : HTTP %d", se.code)
+	}
+	return body, err
+}
+
+func (m *Mapper) getWith(ctx context.Context, rawURL string, hdr map[string]string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, m.srcTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
@@ -40,6 +79,9 @@ func (m *Mapper) get(ctx context.Context, rawURL string) ([]byte, error) {
 	}
 	req.Header.Set("User-Agent", m.userAgent)
 	req.Header.Set("Accept", "application/json, text/plain, */*")
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
 	resp, err := m.client.Do(req)
 	if err != nil {
 		return nil, m.friendly(ctx, err)
@@ -53,7 +95,7 @@ func (m *Mapper) get(ctx context.Context, rawURL string) ([]byte, error) {
 		if resp.StatusCode == http.StatusTooManyRequests {
 			return nil, errors.New("trop de requêtes (HTTP 429)")
 		}
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+		return nil, &httpStatusError{code: resp.StatusCode}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
 	if err != nil {
@@ -159,6 +201,140 @@ func parseOTXPassive(body []byte, domain string) ([]hostHit, error) {
 		out = append(out, hit)
 	}
 	return out, nil
+}
+
+// parseOTXHostnames returns the distinct domain names of an OTX passive_dns
+// document, whatever their scope (IP target).
+func parseOTXHostnames(body []byte) ([]string, error) {
+	var doc struct {
+		PassiveDNS []struct {
+			Hostname string `json:"hostname"`
+		} `json:"passive_dns"`
+	}
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return nil, errUnreadable
+	}
+	names := make([]string, 0, len(doc.PassiveDNS))
+	for _, p := range doc.PassiveDNS {
+		names = append(names, p.Hostname)
+	}
+	return domainNames(names), nil
+}
+
+// domainNames normalizes names into a sorted, deduplicated list of domain
+// names, dropping invalid ones, single labels and IP addresses.
+func domainNames(names []string) []string {
+	out := []string{}
+	for _, s := range names {
+		h, ok := normalizeHost(s)
+		if !ok || !strings.Contains(h, ".") || slices.Contains(out, h) {
+			continue
+		}
+		if _, err := netip.ParseAddr(h); err == nil {
+			continue
+		}
+		out = append(out, h)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// ripePrefix is one prefix announced by an AS.
+type ripePrefix struct {
+	prefix    netip.Prefix
+	firstSeen string
+}
+
+// parseAnnouncedPrefixes reads RIPEstat announced-prefixes output.
+func parseAnnouncedPrefixes(body []byte) ([]ripePrefix, error) {
+	var doc struct {
+		Data *struct {
+			Prefixes []struct {
+				Prefix    string `json:"prefix"`
+				Timelines []struct {
+					StartTime string `json:"starttime"`
+				} `json:"timelines"`
+			} `json:"prefixes"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &doc); err != nil || doc.Data == nil {
+		return nil, errUnreadable
+	}
+	out := []ripePrefix{}
+	seen := map[netip.Prefix]bool{}
+	for _, p := range doc.Data.Prefixes {
+		pfx, err := netip.ParsePrefix(strings.TrimSpace(p.Prefix))
+		if err != nil {
+			continue
+		}
+		pfx = pfx.Masked()
+		if seen[pfx] {
+			continue
+		}
+		seen[pfx] = true
+		rp := ripePrefix{prefix: pfx}
+		for _, t := range p.Timelines {
+			if t.StartTime != "" && (rp.firstSeen == "" || t.StartTime < rp.firstSeen) {
+				rp.firstSeen = t.StartTime
+			}
+		}
+		out = append(out, rp)
+	}
+	// IPv4 first, then shorter prefixes, then by address.
+	slices.SortFunc(out, func(a, b ripePrefix) int {
+		if a.prefix.Addr().Is4() != b.prefix.Addr().Is4() {
+			if a.prefix.Addr().Is4() {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Or(cmp.Compare(a.prefix.Bits(), b.prefix.Bits()), a.prefix.Addr().Compare(b.prefix.Addr()))
+	})
+	return out, nil
+}
+
+// parseNetworkInfo reads RIPEstat network-info output: first origin ASN
+// (0 when none) and covering prefix.
+func parseNetworkInfo(body []byte) (int, string, error) {
+	var doc struct {
+		Data *struct {
+			ASNs   []json.RawMessage `json:"asns"`
+			Prefix string            `json:"prefix"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &doc); err != nil || doc.Data == nil {
+		return 0, "", errUnreadable
+	}
+	asn := 0
+	for _, raw := range doc.Data.ASNs {
+		v := strings.Trim(strings.TrimSpace(string(raw)), `"`)
+		v = strings.TrimPrefix(strings.ToUpper(v), "AS")
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			asn = n
+			break
+		}
+	}
+	prefix := ""
+	if p, err := netip.ParsePrefix(strings.TrimSpace(doc.Data.Prefix)); err == nil {
+		prefix = p.String()
+	}
+	return asn, prefix, nil
+}
+
+func (m *Mapper) fetchNetworkInfo(ctx context.Context, ip netip.Addr) (int, string, error) {
+	body, err := m.get(ctx, m.ripeBase+"/data/network-info/data.json?resource="+url.QueryEscape(ip.String()))
+	if err != nil {
+		return 0, "", err
+	}
+	return parseNetworkInfo(body)
+}
+
+func (m *Mapper) fetchAnnouncedPrefixes(ctx context.Context, asn string) ([]ripePrefix, error) {
+	body, err := m.get(ctx, m.ripeBase+"/data/announced-prefixes/data.json?resource="+url.QueryEscape(asn))
+	if err != nil {
+		return nil, err
+	}
+	return parseAnnouncedPrefixes(body)
 }
 
 // parseOTXGeneral returns pulse_info.count of an OTX general document.
@@ -285,13 +461,13 @@ func (m *Mapper) fetchOTX(ctx context.Context, domain string) (sourceResult, err
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		if body, err := m.get(ctx, base+"/general"); err == nil {
+		if body, err := m.getOTX(ctx, base+"/general"); err == nil {
 			if n, err := parseOTXGeneral(body); err == nil {
 				pulses = n
 			}
 		}
 	}()
-	body, err := m.get(ctx, base+"/passive_dns")
+	body, err := m.getOTX(ctx, base+"/passive_dns")
 	wg.Wait()
 	if err != nil {
 		return sourceResult{}, err

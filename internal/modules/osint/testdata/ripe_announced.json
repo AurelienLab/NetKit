@@ -1,0 +1,9 @@
+{"status":"ok","data":{"resource":"64500","prefixes":[
+ {"prefix":"2001:db8::/32","timelines":[{"starttime":"2019-03-01T00:00:00","endtime":"2024-12-01T00:00:00"}]},
+ {"prefix":"198.51.100.0/24","timelines":[{"starttime":"2021-05-01T00:00:00","endtime":"2024-12-01T00:00:00"},{"starttime":"2018-02-01T00:00:00","endtime":"2020-01-01T00:00:00"}]},
+ {"prefix":"192.0.2.0/23","timelines":[{"starttime":"2016-01-01T08:00:00","endtime":"2024-12-01T00:00:00"}]},
+ {"prefix":"2001:db8:100::/40","timelines":[]},
+ {"prefix":"203.0.113.0/24","timelines":[{"starttime":"2020-07-01T00:00:00","endtime":"2024-12-01T00:00:00"}]},
+ {"prefix":"203.0.113.0/24","timelines":[{"starttime":"2020-07-01T00:00:00","endtime":"2024-12-01T00:00:00"}]},
+ {"prefix":"not-a-prefix","timelines":[]}
+]}}

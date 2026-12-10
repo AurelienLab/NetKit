@@ -62,7 +62,7 @@
     {
       page: 'osint',
       title: 'Carte OSINT',
-      desc: 'Sous-domaines, IP et ASN d’un domaine, depuis des sources passives et gratuites.',
+      desc: 'Sous-domaines, IP, ASN et préfixes depuis un domaine, une IP ou un ASN, par des sources passives et gratuites.',
       icon: 'map',
     },
   ]

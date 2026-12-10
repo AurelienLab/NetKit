@@ -34,10 +34,18 @@
     mx: 80,
     asn: 56,
     hosts: 60,
+    announces: 52,
   }
-  /** Seeding order: the target domain at the centre, then hubs, then leaves. */
-  const SEED_RANK: Record<OSINTNodeKind, number> = { domain: 0, asn: 1, ip: 2, ns: 3, mx: 3, subdomain: 4 }
-  const LEGEND: OSINTNodeKind[] = ['domain', 'subdomain', 'ip', 'asn', 'ns']
+  /** Seeding order: the starting point at the centre, then hubs, then leaves. */
+  const SEED_RANK: Record<OSINTNodeKind, number> = { domain: 0, asn: 1, ip: 2, ns: 3, mx: 3, subdomain: 4, prefix: 4 }
+  const LEGEND: OSINTNodeKind[] = ['domain', 'subdomain', 'ip', 'asn', 'prefix', 'ns']
+
+  /** Legend entries for the kinds present in the graph (NS stands for NS / MX). */
+  const legend = $derived.by(() => {
+    const present = new Set(nodes.map((n) => n.kind))
+    return LEGEND.filter((k) => present.has(k) || (k === 'ns' && present.has('mx')))
+  })
+  const hasAnnounces = $derived(edges.some((e) => e.kind === 'announces'))
 
   let wrap: HTMLDivElement | undefined = $state()
   let svg: SVGSVGElement | undefined = $state()
@@ -328,7 +336,11 @@
               {#if n.flagged}
                 <circle r={r + 3.5} class="flag-ring" />
               {/if}
-              <circle {r} fill={KIND_COLOR[n.kind]} class="disc" class:pivot={n.kind === 'domain' && !!n.data.pivot} />
+              {#if n.kind === 'prefix'}
+                <rect x={-r} y={-r} width={r * 2} height={r * 2} rx="1.5" fill={KIND_COLOR[n.kind]} class="disc" />
+              {:else}
+                <circle {r} fill={KIND_COLOR[n.kind]} class="disc" class:pivot={n.kind === 'domain' && !!n.data.pivot} />
+              {/if}
               {#if showLabel(n.id)}
                 <text x={r + 5} y="4" class:strong={n.id === selectedId || n.kind === 'domain'}>{n.label}</text>
               {/if}
@@ -347,14 +359,26 @@
   </div>
 
   <ul class="legend" aria-label="Légende">
-    {#each LEGEND as k (k)}
+    {#each legend as k (k)}
       <li>
         <svg width="14" height="14" viewBox="-7 -7 14 14" aria-hidden="true">
-          <circle r={k === 'domain' ? 6 : k === 'asn' ? 5.5 : k === 'ip' ? 4.5 : 3.5} fill={KIND_COLOR[k]} />
+          {#if k === 'prefix'}
+            <rect x="-4.5" y="-4.5" width="9" height="9" rx="1" fill={KIND_COLOR[k]} />
+          {:else}
+            <circle r={k === 'domain' ? 6 : k === 'asn' ? 5.5 : k === 'ip' ? 4.5 : 3.5} fill={KIND_COLOR[k]} />
+          {/if}
         </svg>
         {k === 'ns' ? 'NS / MX' : KIND_LABEL[k]}
       </li>
     {/each}
+    {#if hasAnnounces}
+      <li>
+        <svg width="14" height="14" viewBox="-7 -7 14 14" aria-hidden="true">
+          <line x1="-6" y1="0" x2="6" y2="0" class="edge announces" />
+        </svg>
+        Annonce (ASN → préfixe)
+      </li>
+    {/if}
     <li>
       <svg width="14" height="14" viewBox="-7 -7 14 14" aria-hidden="true">
         <circle r="5" fill="none" stroke="var(--error)" stroke-width="2" />
@@ -400,6 +424,9 @@
   }
   .edge.hosts {
     stroke-dasharray: 4 3;
+  }
+  .edge.announces {
+    stroke: #2c4560;
   }
   .edge.hot {
     stroke: var(--accent);

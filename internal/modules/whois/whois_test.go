@@ -450,3 +450,33 @@ func TestOriginASN(t *testing.T) {
 		t.Errorf("unknown IP = %d, %v", asn, err)
 	}
 }
+
+func TestDetectKindAndASInfo(t *testing.T) {
+	for in, want := range map[string][2]string{
+		"8.8.8.8": {KindIP, "8.8.8.8"}, "[2001:DB8::1]": {KindIP, "2001:db8::1"}, "as13335": {KindASN, "AS13335"},
+		"64512": {KindASN, "AS64512"}, "Example.COM.": {KindDomain, "example.com"},
+	} {
+		k, n, err := DetectKind(in)
+		if err != nil || k != want[0] || n != want[1] {
+			t.Errorf("DetectKind(%q) = %q %q %v", in, k, n, err)
+		}
+	}
+	if _, _, err := DetectKind("localhost"); err == nil {
+		t.Error("expected error")
+	}
+	old := originTXT
+	t.Cleanup(func() { originTXT = old })
+	originTXT = func(_ context.Context, name string) ([]string, error) {
+		if name == "AS13335.asn.cymru.com" {
+			return []string{"13335 | US | arin | 2010-07-14 | CLOUDFLARENET, US"}, nil
+		}
+		return nil, errors.New("nxdomain")
+	}
+	name, cc, rir, err := ASInfo(context.Background(), 13335)
+	if err != nil || name != "CLOUDFLARENET" || cc != "US" || rir != "arin" {
+		t.Errorf("ASInfo = %q %q %q %v", name, cc, rir, err)
+	}
+	if _, _, _, err := ASInfo(context.Background(), 1); err == nil {
+		t.Error("expected error")
+	}
+}

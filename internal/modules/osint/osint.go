@@ -1,6 +1,7 @@
-// Package osint maps a domain from passive public sources: certificate
-// transparency logs, passive DNS databases, DNS resolution through a public
-// resolver and IP registries. No connection is ever made to discovered hosts.
+// Package osint maps a domain, an IP address or an autonomous system from
+// passive public sources: certificate transparency logs, passive DNS
+// databases, DNS resolution through a public resolver and IP registries. No
+// connection is ever made to discovered hosts.
 package osint
 
 import (
@@ -28,11 +29,12 @@ const (
 	SourceOTX          = "otx"
 	SourceHackerTarget = "hackertarget"
 	SourceInternetDB   = "internetdb"
+	SourceRIPEstat     = "ripestat"
 	SourceDNS          = "dns" // node attribution only, not a selectable source
 )
 
 // AllSources lists the selectable sources in display order.
-var AllSources = []string{SourceCrtsh, SourceOTX, SourceHackerTarget, SourceInternetDB}
+var AllSources = []string{SourceCrtsh, SourceOTX, SourceHackerTarget, SourceInternetDB, SourceRIPEstat}
 
 // Source statuses.
 const (
@@ -49,18 +51,20 @@ const (
 	KindASN       = "asn"
 	KindNS        = "ns"
 	KindMX        = "mx"
+	KindPrefix    = "prefix"
 )
 
 // Edge kinds.
 const (
-	EdgeSub   = "sub"
-	EdgeA     = "a"
-	EdgeAAAA  = "aaaa"
-	EdgeCNAME = "cname"
-	EdgeNS    = "ns"
-	EdgeMX    = "mx"
-	EdgeASN   = "asn"
-	EdgeHosts = "hosts"
+	EdgeSub       = "sub"
+	EdgeA         = "a"
+	EdgeAAAA      = "aaaa"
+	EdgeCNAME     = "cname"
+	EdgeNS        = "ns"
+	EdgeMX        = "mx"
+	EdgeASN       = "asn"
+	EdgeHosts     = "hosts"
+	EdgeAnnounces = "announces"
 )
 
 // Stages reported through EventProgress.
@@ -86,6 +90,11 @@ const (
 	MaxOTXIPs          = 20
 	MaxPivotIPs        = 10
 	MaxPivotPerIP      = 50
+	MaxOtherIPs        = 100 // IPs found from an IP target, enriched with ASN only
+	MaxFullOtherIPs    = 20  // up to this many, they also get InternetDB and OTX
+	MaxCrtshDomains    = 10  // domains searched on crt.sh at depth 2 from an IP
+	MaxCrtshPerDomain  = 50  // subdomains kept per domain at depth 2 from an IP
+	MaxPrefixes        = 200 // prefixes shown for an ASN
 	defaultResolver    = "1.1.1.1:53"
 	maxBodyBytes       = 32 << 20
 )
@@ -100,7 +109,7 @@ type Options struct {
 
 // Node is a vertex of the graph. Data keys: firstSeen, pulses, cname, ips,
 // ptr, asn, asnName, prefix, ports, hostnames, vulns, tags, name, country,
-// rir, pivot.
+// rir, pivot, family, prefixes.
 type Node struct {
 	ID      string            `json:"id"`
 	Kind    string            `json:"kind"`
@@ -126,10 +135,14 @@ type Source struct {
 	Error  string `json:"error"`
 }
 
-// Graph is the result of Map.
+// Graph is the result of Map. Domain is set only when Kind is "domain";
+// Limits lists in French every cap that was hit (never nil) and Truncated
+// is true when it is not empty.
 type Graph struct {
 	RunID      string    `json:"runId"`
 	At         time.Time `json:"at"`
+	Target     string    `json:"target"`
+	Kind       string    `json:"kind"`
 	Domain     string    `json:"domain"`
 	Nodes      []Node    `json:"nodes"`
 	Edges      []Edge    `json:"edges"`
@@ -137,6 +150,7 @@ type Graph struct {
 	DurationMs int64     `json:"durationMs"`
 	Cancelled  bool      `json:"cancelled"`
 	Truncated  bool      `json:"truncated"`
+	Limits     []string  `json:"limits"`
 }
 
 // ProgressEvent is the payload of EventProgress.
@@ -151,10 +165,14 @@ type ProgressEvent struct {
 // originFunc returns the origin ASN of an IP (see whois.OriginASN).
 type originFunc func(ctx context.Context, ip netip.Addr) (asn int, name, prefix, country, rir string, err error)
 
+// asInfoFunc returns the name, country and registry of an AS (see whois.ASInfo).
+type asInfoFunc func(ctx context.Context, asn int) (name, country, rir string, err error)
+
 // Mapper runs collections and keeps the running ones cancellable.
 type Mapper struct {
 	emit      core.Emitter
 	userAgent string
+	otxKey    func() string
 	client    *http.Client
 
 	// Endpoints, overridable by tests.
@@ -162,8 +180,10 @@ type Mapper struct {
 	otxBase    string
 	htBase     string
 	idbBase    string
+	ripeBase   string
 	resolver   string
 	originASN  originFunc
+	asInfo     asInfoFunc
 	srcTimeout time.Duration
 	dnsTimeout time.Duration
 	overall    time.Duration
@@ -173,21 +193,25 @@ type Mapper struct {
 }
 
 // NewMapper returns a mapper emitting progress through emit (may be nil)
-// and identifying itself with userAgent on HTTP requests.
-func NewMapper(emit core.Emitter, userAgent string) *Mapper {
+// and identifying itself with userAgent on HTTP requests. otxKey (may be
+// nil) returns the current AlienVault OTX API key, sent when not empty.
+func NewMapper(emit core.Emitter, userAgent string, otxKey func() string) *Mapper {
 	if userAgent == "" {
 		userAgent = "NetKit"
 	}
 	return &Mapper{
 		emit:       emit,
 		userAgent:  userAgent,
+		otxKey:     otxKey,
 		client:     &http.Client{},
 		crtshBase:  "https://crt.sh",
 		otxBase:    "https://otx.alienvault.com",
 		htBase:     "https://api.hackertarget.com",
 		idbBase:    "https://internetdb.shodan.io",
+		ripeBase:   "https://stat.ripe.net",
 		resolver:   defaultResolver,
 		originASN:  whois.OriginASN,
+		asInfo:     whois.ASInfo,
 		srcTimeout: SourceTimeout,
 		dnsTimeout: DNSTimeout,
 		overall:    OverallTimeout,
@@ -285,14 +309,40 @@ func normalizeOptions(o Options) Options {
 	return o
 }
 
+// parseTarget detects the kind of target and normalizes it.
+func parseTarget(input string) (kind, target string, err error) {
+	if strings.TrimSpace(input) == "" {
+		return "", "", errors.New("cible vide : saisir un domaine, une IP ou un ASN")
+	}
+	kind, norm, derr := whois.DetectKind(input)
+	switch {
+	case derr == nil && kind == whois.KindIP:
+		return KindIP, norm, nil
+	case derr == nil && kind == whois.KindASN:
+		if norm == "AS0" {
+			return "", "", fmt.Errorf("ASN invalide : %s", strings.TrimSpace(input))
+		}
+		return KindASN, norm, nil
+	}
+	d, err := normalizeDomain(input)
+	if err != nil {
+		return "", "", fmt.Errorf("cible invalide : %s n'est ni un domaine, ni une IP, ni un ASN", strings.TrimSpace(input))
+	}
+	return KindDomain, d, nil
+}
+
 // run is the state of one collection.
 type run struct {
 	m       *Mapper
 	id      string
-	domain  string
+	kind    string // KindDomain, KindIP or KindASN
+	target  string // normalized target, root node id
+	domain  string // target when kind is KindDomain, else empty
 	opts    Options
 	g       *graph
 	sources map[string]*Source
+
+	ipDomains []string // IP target: retained domains, in discovery order
 }
 
 func (r *run) enabled(name string) bool { return slices.Contains(r.opts.Sources, name) }
@@ -303,14 +353,16 @@ func (r *run) progress(stage string, done, total int, msg string) {
 	}
 }
 
-// Map collects what public sources know about domain and its subdomains.
-// It blocks until done, cancelled through Cancel, or OverallTimeout. A
-// cancelled run returns the partial graph with Cancelled set.
-func (m *Mapper) Map(ctx context.Context, runID, domain string, opts Options) (Graph, error) {
+// Map collects what public sources know about target: a domain and its
+// subdomains, an IP address (kind "ip") or an autonomous system ("AS<n>" or
+// a bare number, kind "asn"). It blocks until done, cancelled through
+// Cancel, or OverallTimeout. A cancelled run returns the partial graph with
+// Cancelled set.
+func (m *Mapper) Map(ctx context.Context, runID, target string, opts Options) (Graph, error) {
 	if strings.TrimSpace(runID) == "" {
 		return Graph{}, errors.New("identifiant de collecte vide")
 	}
-	d, err := normalizeDomain(domain)
+	kind, t, err := parseTarget(target)
 	if err != nil {
 		return Graph{}, err
 	}
@@ -332,30 +384,30 @@ func (m *Mapper) Map(ctx context.Context, runID, domain string, opts Options) (G
 	}()
 
 	start := time.Now()
-	r := &run{m: m, id: runID, domain: d, opts: opts, g: newGraph(d), sources: map[string]*Source{}}
+	r := &run{m: m, id: runID, kind: kind, target: t, opts: opts, sources: map[string]*Source{}}
 	for _, name := range AllSources {
 		r.sources[name] = &Source{Name: name, Status: StatusSkipped}
 	}
-
-	r.collectSources(ctx)
-	if ctx.Err() == nil && opts.Resolve {
-		r.resolve(ctx)
-	}
-	if ctx.Err() == nil {
-		r.enrich(ctx)
-	} else if r.enabled(SourceInternetDB) {
-		r.sources[SourceInternetDB].Status, r.sources[SourceInternetDB].Error = StatusError, "collecte annulée"
-	}
-	if ctx.Err() == nil && opts.Depth == 2 && r.enabled(SourceHackerTarget) {
-		r.pivot(ctx)
+	switch kind {
+	case KindDomain:
+		r.domain = t
+		r.g = newGraph(t)
+		r.runDomain(ctx)
+	case KindIP:
+		r.g = newRootGraph(t, KindIP)
+		r.runIP(ctx)
+	case KindASN:
+		r.g = newRootGraph(t, KindASN)
+		r.runASN(ctx)
 	}
 	cancelled := ctx.Err() != nil
 
 	out := Graph{
-		RunID: runID, At: start, Domain: d, Sources: make([]Source, 0, len(AllSources)),
-		Cancelled: cancelled,
+		RunID: runID, At: start, Target: t, Kind: kind, Domain: r.domain,
+		Sources: make([]Source, 0, len(AllSources)), Cancelled: cancelled,
 	}
-	out.Nodes, out.Edges, out.Truncated = r.g.snapshot()
+	out.Nodes, out.Edges, out.Limits = r.g.snapshot()
+	out.Truncated = len(out.Limits) > 0
 	for _, name := range AllSources {
 		out.Sources = append(out.Sources, *r.sources[name])
 	}
@@ -366,4 +418,20 @@ func (m *Mapper) Map(ctx context.Context, runID, domain string, opts Options) (G
 	}
 	r.progress(StageDone, 1, 1, msg)
 	return out, nil
+}
+
+// runDomain maps a domain: sources, resolve, enrich, pivot.
+func (r *run) runDomain(ctx context.Context) {
+	r.collectSources(ctx)
+	if ctx.Err() == nil && r.opts.Resolve {
+		r.resolve(ctx)
+	}
+	if ctx.Err() == nil {
+		r.enrich(ctx)
+	} else if r.enabled(SourceInternetDB) {
+		r.sources[SourceInternetDB].Status, r.sources[SourceInternetDB].Error = StatusError, "collecte annulée"
+	}
+	if ctx.Err() == nil && r.opts.Depth == 2 && r.enabled(SourceHackerTarget) {
+		r.pivot(ctx)
+	}
 }

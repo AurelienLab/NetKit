@@ -77,7 +77,7 @@ PortScan(scanID, host, portSpec string, timeoutMs int) (ports.ScanReport, error)
 PortScanCancel(scanID string)
 
 // Carte OSINT v0.4.0 (passif : registres, journaux de certificats et bases publiques ; jamais la cible elle-même)
-OSINTMap(runID, domain string, opts osint.Options) (osint.Graph, error)   // bloque jusqu'à la fin ou l'annulation, 120 s max
+OSINTMap(runID, target string, opts osint.Options) (osint.Graph, error)   // target = domaine, IP ou « AS<n> » (v0.5.0) ; 120 s max
 OSINTCancel(runID string)
 ```
 
@@ -103,7 +103,7 @@ type MonitorInfo = { id: string; kind: "dnsprop" | "ping"; label: string;
 
 // config
 type Config = { githubRepo: string; githubToken: string; checkUpdatesOnStartup: boolean;
-  notifications: boolean; dnsIntervalSec: number; pingIntervalMs: number }
+  notifications: boolean; dnsIntervalSec: number; pingIntervalMs: number; otxApiKey: string }  // otxApiKey v0.5.0, optionnelle
 
 // dnsprop
 type Resolver = { name: string; addr: string; country: string }           // addr = IP, port 53 implicite
@@ -166,13 +166,15 @@ type ScanReport = { scanId: string; at: string; host: string; ip: string; spec: 
 
 // osint
 type OSINTOptions = { sources: string[]; depth: number; resolve: boolean; maxHosts: number }
-  // sources parmi "crtsh" | "otx" | "hackertarget" | "internetdb" ; depth 1 ou 2 ; maxHosts 50..500 (0 → 200)
-type OSINTNode = { id: string; kind: "domain" | "subdomain" | "ip" | "asn" | "ns" | "mx"; label: string;
+  // sources parmi "crtsh" | "otx" | "hackertarget" | "internetdb" | "ripestat" ; depth 1 ou 2 ; maxHosts 50..500 (0 → 200)
+type OSINTNode = { id: string; kind: "domain" | "subdomain" | "ip" | "asn" | "ns" | "mx" | "prefix"; label: string;
   flagged: boolean; sources: string[]; data: Record<string, string> }
-type OSINTEdge = { from: string; to: string; kind: "sub" | "a" | "aaaa" | "cname" | "ns" | "mx" | "asn" | "hosts" }
+type OSINTEdge = { from: string; to: string;
+  kind: "sub" | "a" | "aaaa" | "cname" | "ns" | "mx" | "asn" | "hosts" | "announces" }
 type OSINTSource = { name: string; status: "ok" | "error" | "skipped"; count: number; ms: number; error: string }
-type OSINTGraph = { runId: string; at: string; domain: string; nodes: OSINTNode[]; edges: OSINTEdge[];
-  sources: OSINTSource[]; durationMs: number; cancelled: boolean; truncated: boolean }
+type OSINTGraph = { runId: string; at: string; target: string; kind: "domain" | "ip" | "asn"; domain: string;
+  nodes: OSINTNode[]; edges: OSINTEdge[]; sources: OSINTSource[]; durationMs: number; cancelled: boolean;
+  truncated: boolean; limits: string[] }   // domain = target quand kind = "domain", sinon vide ; limits : plafonds atteints, en français
 ```
 
 ## Règles métier
@@ -339,6 +341,28 @@ Carte OSINT (`osint`, passif : aucune connexion vers les hôtes découverts ; se
   Tests unitaires avec `httptest` pour chaque parseur (crt.sh, OTX, HackerTarget, InternetDB) et un serveur DNS local
   pour la résolution ; aucun test ne touche le réseau.
 
+Carte OSINT depuis une IP ou un ASN (v0.5.0)
+- `target` est détecté comme le whois : IP v4/v6 → `kind: "ip"`, `AS<n>` ou entier → `asn`, sinon domaine. Le nœud racine
+  porte le `kind` correspondant (`ip` ou `asn`). `limits` liste en français chaque plafond atteint, ex. « HackerTarget :
+  50 domaines sur cette IP, liste tronquée », « 100 IP enrichies sur 143 » ; `truncated` = `limits` non vide.
+- Clé OTX : `Config.otxApiKey` (vide par défaut). Transmise en en-tête `X-OTX-API-KEY` quand elle existe ; sans clé, les
+  appels OTX sont tentés tels quels et un 403 est rapporté en erreur de source « OTX : clé API requise (Réglages) ».
+- Depuis une **IP** : étapes `enrich` (PTR, ASN Cymru, InternetDB, OTX IPv4 `general`) puis `sources` : HackerTarget
+  `reverseiplookup`, InternetDB `hostnames`, OTX IPv4 `passive_dns` (hostnames) → nœuds `domain` reliés par `hosts`
+  (chaque source attribuée), au plus `maxHosts` domaines (ordre : sources dans cet ordre, puis alphabétique), puis
+  `resolve` de ces domaines (A, AAAA seulement) → autres IP (au plus 100, enrichies ASN seulement, sans InternetDB ni OTX
+  sauf si ≤ 20), puis `pivot` si `depth` = 2 : sous-domaines crt.sh des 10 premiers domaines trouvés (nœuds `subdomain`,
+  arête `sub`, non résolus).
+- Depuis un **ASN** : `enrich` (nom et pays Cymru, `AS<n>.asn.cymru.com`) puis `sources` : RIPEstat
+  `https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS<n>` → nœuds `prefix` (`id` = préfixe CIDR,
+  `data.family` « IPv4 » / « IPv6 », `data.firstSeen` = premier `timelines[].starttime`) reliés par `announces`, au plus 200
+  (IPv4 d'abord, plus courts d'abord, `limits` sinon) ; `data.prefixes` sur le nœud ASN = total annoncé. `depth` = 2 n'ajoute
+  rien pour un ASN (`limits` le dit : « profondeur 2 sans effet pour un ASN »).
+- `ripestat` est aussi utilisé depuis une IP si activé : `network-info/data.json?resource=<ip>` → `data.prefix` et `data.asn`
+  quand Cymru n'a rien donné. Source `ripestat` : `skipped` quand non activée ou sans objet pour un domaine.
+- Tests : détection du `target`, parcours IP et ASN contre des serveurs `httptest` (fixtures RIPEstat, OTX passive_dns IPv4,
+  HackerTarget reverse IP), plafonds et `limits`, en-tête OTX présent quand la clé est fournie.
+
 Fenêtre
 - 1280×860 par défaut, min 960×640, titre « NetKit ». À la fermeture, si `Manager.ActiveCount() > 0`, boîte de
   dialogue native « Des surveillances sont en cours. Quitter quand même ? » ; annuler garde la fenêtre.
@@ -402,6 +426,16 @@ Fenêtre
   « GraphML » (nœuds avec `kind`/`label`/`flagged`, arêtes avec `kind`), « JSON ». Historique de session et journal
   comme les autres outils (`app.reports.osint`, résumé « 37 hôtes · 12 IP · 4 ASN · 2 signalés »).
   `PageName` ajoute `osint`.
+- v0.5.0 : le champ s'appelle « Point de départ » et accepte domaine, IP ou ASN ; un badge sous le champ affiche le type
+  détecté (« Domaine », « Adresse IP », « ASN ») en temps réel, avec la même détection que le whois. Case Sources
+  « RIPEstat » ajoutée (cochée par défaut) ; les cases sans objet pour le type détecté sont grisées avec l'infobulle
+  « sans objet pour ce point de départ » (crt.sh et RIPEstat pour un domaine ne sont pas grisées : crt.sh sert, RIPEstat
+  est ignorée ; pour une IP : crt.sh grisée sauf en profondeur 2 ; pour un ASN : tout sauf RIPEstat grisé). Bandeau orange
+  « Plafonds atteints » listant `limits` quand il y en a. Nœud `prefix` (couleur info, forme carrée) et arête `announces`
+  dans la légende, les libellés, les exports. Panneau latéral : bouton « Cartographier depuis ce nœud » sur les nœuds
+  domaine, IP et ASN, qui relance une collecte avec ce nœud comme point de départ. Réglages : champ « Clé API OTX
+  (facultative) » avec lien vers otx.alienvault.com, enregistré dans `otxApiKey` ; une note explique qu'elle débloque
+  le DNS passif. Résumé du journal préfixé du type : « IP 203.0.113.5 : 12 domaines · 8 IP · 3 ASN ».
 - `frontend/src/lib/api.ts` encapsule les bindings `../wailsjs/go/main/App` et `../wailsjs/runtime`. Quand
   `window.go` est absent (page ouverte dans un navigateur via `npm run dev`), il bascule sur un mock qui simule
   une propagation et un ping, et renvoie des rapports plausibles pour l'inspecteur DNS, le whois, le TLS, l'analyse

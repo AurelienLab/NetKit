@@ -36,6 +36,7 @@ import type {
   WhoisReport,
 } from './types'
 import { num, pct } from './format'
+import { detectTargetKind, normalizeTarget, parseASN } from './target'
 
 export interface Backend {
   GetVersion(): Promise<string>
@@ -75,8 +76,11 @@ export interface Backend {
   PortScan(scanId: string, host: string, portSpec: string, timeoutMs: number): Promise<ScanReport>
   PortScanCancel(scanId: string): Promise<void>
 
-  /** Passive OSINT map (v0.4.0): blocks until the end or cancellation, 120 s max; progress through `osint:progress`. */
-  OSINTMap(runId: string, domain: string, opts: OSINTOptions): Promise<OSINTGraph>
+  /**
+   * Passive OSINT map (v0.4.0, from an IP or ASN since v0.5.0): `target` is a domain, an IP or "AS<n>".
+   * Blocks until the end or cancellation, 120 s max; progress through `osint:progress`.
+   */
+  OSINTMap(runId: string, target: string, opts: OSINTOptions): Promise<OSINTGraph>
   OSINTCancel(runId: string): Promise<void>
 }
 
@@ -169,8 +173,8 @@ function wailsBackend(): Backend {
       return { ...r, results: r.results ?? [] }
     },
     PortScanCancel: call('PortScanCancel'),
-    OSINTMap: async (runId: string, domain: string, opts: OSINTOptions) =>
-      normalizeGraph(await callWails<OSINTGraph>('OSINTMap', runId, domain, opts)),
+    OSINTMap: async (runId: string, target: string, opts: OSINTOptions) =>
+      normalizeGraph(await callWails<OSINTGraph>('OSINTMap', runId, target, opts)),
     OSINTCancel: call('OSINTCancel'),
   } as Backend
 }
@@ -182,6 +186,9 @@ function normalizeGraph(g: OSINTGraph): OSINTGraph {
     nodes: (g.nodes ?? []).map((n) => ({ ...n, sources: n.sources ?? [], data: n.data ?? {} })),
     edges: g.edges ?? [],
     sources: g.sources ?? [],
+    target: g.target || g.domain,
+    kind: g.kind || 'domain',
+    limits: g.limits ?? [],
   }
 }
 
@@ -408,9 +415,9 @@ function mockWhois(input: string): WhoisReport {
   const query = input.trim()
   const at = nowISO()
   const base = { at, query, domain: null, ip: null, asn: null, warning: '' }
-  const asMatch = /^as(\d+)$/i.exec(query)
-  if (asMatch) {
-    const n = Number(asMatch[1])
+  const kind = detectTargetKind(query)
+  if (kind === 'asn') {
+    const n = parseASN(query)!
     const k = KNOWN_ASN[n] ?? { name: `EXAMPLE-AS${n}`, country: 'DE', rir: 'ripe', org: `Example Networks ${n} GmbH` }
     const asn = { number: n, ...k }
     const server = `https://rdap.${k.rir === 'arin' ? 'arin.net/registry' : 'db.ripe.net'}`
@@ -422,8 +429,8 @@ function mockWhois(input: string): WhoisReport {
     )
     return { ...base, kind: 'asn', source: 'rdap', server: `${server}/autnum/${n}`, asn, raw }
   }
-  const v4 = /^\d{1,3}(\.\d{1,3}){3}$/.test(query)
-  if (v4 || query.includes(':')) {
+  const v4 = !query.includes(':')
+  if (kind === 'ip') {
     const known = query === '1.1.1.1' || query === '1.0.0.1'
     const parts = query.split('.')
     const ip = v4
@@ -1062,17 +1069,20 @@ async function mockOSINT(
   runId: string,
   input: string,
   opts: OSINTOptions,
+  otxKey: string,
   ctl: { cancelled: boolean },
   emit: (e: OsintProgressEvent) => void,
 ): Promise<OSINTGraph> {
-  const domain = norm(input)
+  const kind = detectTargetKind(input)
+  const target = normalizeTarget(input)
+  const domain = kind === 'domain' ? target : ''
   const started = Date.now()
-  const h = hash(domain)
+  const h = hash(target)
   const enabled = new Set(opts.sources)
   const maxHosts = opts.maxHosts > 0 ? opts.maxHosts : 200
   const nodes = new Map<string, OSINTNode>()
   const edges = new Map<string, OSINTEdge>()
-  let truncated = false
+  const limits: string[] = []
 
   const addNode = (id: string, kind: OSINTNode['kind'], src: string, data: Record<string, string> = {}) => {
     let n = nodes.get(id)
@@ -1085,38 +1095,65 @@ async function mockOSINT(
   const progress = (stage: OsintProgressEvent['stage'], done: number, total: number, message: string) =>
     emit({ runId, stage, done, total, message })
 
-  const sources: OSINTSource[] = (['crtsh', 'otx', 'hackertarget', 'internetdb'] as const).map((name) => ({
+  // Sources without object for the starting point are skipped, like the backend.
+  const applicable: Record<string, boolean> = {
+    crtsh: kind === 'domain' || (kind === 'ip' && opts.depth === 2),
+    otx: kind !== 'asn',
+    hackertarget: kind !== 'asn',
+    internetdb: kind !== 'asn',
+    ripestat: kind !== 'domain',
+  }
+  const sources: OSINTSource[] = (['crtsh', 'otx', 'hackertarget', 'internetdb', 'ripestat'] as const).map((name) => ({
     name,
-    status: enabled.has(name) ? 'ok' : 'skipped',
+    status: enabled.has(name) && applicable[name] ? 'ok' : 'skipped',
     count: 0,
     ms: 0,
     error: '',
   }))
   const source = (name: string) => sources.find((x) => x.name === name)!
+  // Without an API key the mock answers like OTX does now: 403, reported as a source error.
+  const otx = source('otx')
+  if (otx.status === 'ok' && !otxKey) {
+    otx.status = 'error'
+    otx.error = 'OTX : clé API requise (Réglages)'
+  }
+  const sourceOK = (name: string) => source(name).status === 'ok'
 
   const finish = (): OSINTGraph => ({
     runId,
     at: nowISO(),
+    target,
+    kind,
     domain,
     nodes: [...nodes.values()],
     edges: [...edges.values()],
     sources,
     durationMs: Date.now() - started,
     cancelled: ctl.cancelled,
-    truncated,
+    truncated: limits.length > 0,
+    limits: [...limits],
   })
+  const done = (): OSINTGraph => {
+    const graph = finish()
+    progress('done', 1, 1, `Collecte terminée : ${num(graph.nodes.length)} nœuds, ${num(graph.edges.length)} relations`)
+    return graph
+  }
+  const ctx: MockOsintCtx = { target, h, opts, enabled, ctl, limits, nodes, edges, addNode, addEdge, progress, source, sourceOK, finish, done }
+  if (kind === 'ip') return mockOSINTFromIP(ctx)
+  if (kind === 'asn') return mockOSINTFromASN(ctx)
 
   addNode(domain, 'domain', '')
 
   // 1. Sources, in parallel in the real backend: one event per source here.
   const discovery = (['crtsh', 'otx', 'hackertarget'] as const).filter((n) => enabled.has(n))
+  const otxFailed = otx.status === 'error'
   const names = OSINT_SUBS.map((sub, i) => ({ sub, i, name: `${sub}.${domain}` }))
   const flaggedSub = h % 2 ? 'old' : 'legacy'
   const citedBy = (i: number): string[] => {
     const out: string[] = []
-    if ((h >> i % 7) % 5 !== 0 || i < 6 || i >= 23) out.push('crtsh')
+    if ((h >>> i % 7) % 5 !== 0 || i < 6 || i >= 23) out.push('crtsh')
     if ((i + h) % 3 === 0 || i < 3 || OSINT_SUBS[i] === flaggedSub) out.push('otx')
-    if ((i + (h >> 3)) % 4 === 0 || i < 2) out.push('hackertarget')
+    if ((i + (h >>> 3)) % 4 === 0 || i < 2) out.push('hackertarget')
     if (!out.length) out.push('crtsh')
     return out
   }
@@ -1126,6 +1163,11 @@ async function mockOSINT(
     await delay(rand(250, 400))
     if (ctl.cancelled) return finish()
     const src = source(name)
+    if (name === 'otx' && otxFailed) {
+      src.ms = Date.now() - t0
+      progress('sources', k + 1, discovery.length, src.error)
+      continue
+    }
     if (name === 'hackertarget' && domain.includes('quota')) {
       src.status = 'error'
       src.error = 'API count exceeded - Increase Quota with Membership'
@@ -1136,7 +1178,7 @@ async function mockOSINT(
     for (const n of names) {
       if (!citedBy(n.i).includes(name)) continue
       const data: Record<string, string> = {}
-      if (name === 'crtsh') data.firstSeen = isoDays(-30 - ((h >> n.i % 11) % 1800))
+      if (name === 'crtsh') data.firstSeen = isoDays(-30 - ((h >>> n.i % 11) % 1800))
       if (name === 'otx' && n.sub === flaggedSub) {
         data.pulses = String(2 + (h % 4))
       }
@@ -1153,7 +1195,7 @@ async function mockOSINT(
   }
 
   // 2. Resolution of the hosts (apex first, then alphabetical), NS and MX of the domain.
-  const o = (n: number) => 1 + ((h >> n) % 250)
+  const o = (n: number) => 1 + ((h >>> n) % 250)
   const ips = {
     cf1: `104.21.${o(1)}.${o(2)}`,
     cf2: `172.67.${o(3)}.${o(4)}`,
@@ -1182,11 +1224,11 @@ async function mockOSINT(
 
   if (opts.resolve) {
     const hosts = [domain, ...[...nodes.values()].filter((n) => n.kind === 'subdomain').map((n) => n.id).sort()]
-    if (hosts.length > maxHosts) truncated = true
+    if (hosts.length > maxHosts) limits.push(`${num(maxHosts)} hôtes résolus sur ${num(hosts.length)}, plafond atteint`)
     const todo = hosts.slice(0, maxHosts)
     const total = todo.length + 3
-    const ns = [`${pick(['anna', 'bob', 'carl', 'dina'], h)}.ns.cloudflare.com`, `${pick(['lara', 'mike', 'noah', 'olga'], h >> 2)}.ns.cloudflare.com`]
-    const mx = `mx.${pick(['mail.ovh.net', 'mail.protection.outlook.com', 'aspmx.l.google.com'], h >> 4)}`
+    const ns = [`${pick(['anna', 'bob', 'carl', 'dina'], h)}.ns.cloudflare.com`, `${pick(['lara', 'mike', 'noah', 'olga'], h >>> 2)}.ns.cloudflare.com`]
+    const mx = `mx.${pick(['mail.ovh.net', 'mail.protection.outlook.com', 'aspmx.l.google.com'], h >>> 4)}`
     const all: { id: string; kind: OSINTNode['kind']; ips: string[]; cname?: string }[] = [
       ...todo.map((id) => {
         const sub = id === domain ? '' : id.slice(0, -domain.length - 1)
@@ -1253,7 +1295,7 @@ async function mockOSINT(
         })
       }
     }
-    if (enabled.has('otx') && n === flaggedIP) {
+    if (sourceOK('otx') && n === flaggedIP) {
       n.data.pulses = String(1 + (h % 3))
       n.flagged = true
       if (!n.sources.includes('otx')) n.sources.push('otx')
@@ -1282,9 +1324,222 @@ async function mockOSINT(
     }
   }
 
-  const graph = finish()
-  progress('done', 1, 1, `Collecte terminée : ${num(graph.nodes.length)} nœuds, ${num(graph.edges.length)} relations`)
-  return graph
+  return done()
+}
+
+type MockOsintCtx = {
+  target: string
+  h: number
+  opts: OSINTOptions
+  enabled: Set<string>
+  ctl: { cancelled: boolean }
+  limits: string[]
+  nodes: Map<string, OSINTNode>
+  edges: Map<string, OSINTEdge>
+  addNode: (id: string, kind: OSINTNode['kind'], src: string, data?: Record<string, string>) => OSINTNode
+  addEdge: (from: string, to: string, kind: OSINTEdge['kind']) => void
+  progress: (stage: OsintProgressEvent['stage'], done: number, total: number, message: string) => void
+  source: (name: string) => OSINTSource
+  sourceOK: (name: string) => boolean
+  finish: () => OSINTGraph
+  done: () => OSINTGraph
+}
+
+const OSINT_WORDS = [
+  'atelier', 'boutique', 'cabinet', 'domaine', 'ecole', 'ferme', 'galerie', 'hotel', 'immo', 'jardin', 'kine',
+  'librairie', 'maison', 'notaire', 'optique', 'pizzeria', 'quincaillerie', 'restaurant', 'studio', 'traiteur',
+  'univers', 'voyages', 'webagence', 'yoga', 'zen', 'auto', 'bio', 'club', 'deco', 'events',
+]
+const OSINT_PLACES = ['lyon', 'paris', 'nantes', 'lille', 'rennes', 'nice', 'brest', 'tours', 'dijon', 'metz', 'pau', 'caen']
+const OSINT_TLDS = ['fr', 'com', 'net', 'eu', 'org', 'bzh', 'paris', 'io']
+const OSINT_HT_CAP = 50
+
+/** Mock run from an IP: enrich the address, find hosted domains, resolve them, optional crt.sh pivot. */
+async function mockOSINTFromIP(c: MockOsintCtx): Promise<OSINTGraph> {
+  const { target: ip, h, opts, ctl, limits, addNode, addEdge, progress, source, sourceOK, finish } = c
+  const v4 = !ip.includes(':')
+  const maxHosts = opts.maxHosts > 0 ? opts.maxHosts : 200
+  const root = addNode(ip, 'ip', '')
+  const rootASN = ip.startsWith('1.1.1.') || ip.startsWith('1.0.0.') ? OSINT_ASNS[0] : OSINT_ASNS[2 - (h % 2)]
+
+  // 1. Enrichment of the starting address.
+  progress('enrich', 0, 1, `Enrichissement de ${ip}`)
+  await delay(rand(250, 400))
+  if (ctl.cancelled) return finish()
+  if (v4) root.data.ptr = rootASN.id === 'AS16276' ? `ns${(h % 900) + 100}.ip-${ip.split('.').slice(0, 3).join('-')}.eu` : ''
+  Object.assign(root.data, { asn: rootASN.id, asnName: rootASN.name, prefix: rootASN.prefix })
+  addNode(rootASN.id, 'asn', '', { name: rootASN.name, country: rootASN.country, rir: rootASN.rir })
+  addEdge(ip, rootASN.id, 'asn')
+  if (sourceOK('ripestat')) {
+    const r = source('ripestat')
+    r.count = 1
+    r.ms = 180 + (h % 120)
+    root.sources.push('ripestat')
+  }
+  if (sourceOK('internetdb')) {
+    Object.assign(root.data, { ports: '22, 80, 443, 3306', vulns: String(h % 4), tags: 'self-signed' })
+    root.sources.push('internetdb')
+  }
+  if (sourceOK('otx') && h % 3 === 0) {
+    root.data.pulses = String(1 + (h % 4))
+    root.flagged = true
+    root.sources.push('otx')
+  }
+  progress('enrich', 1, 1, `Enrichissement de ${ip} terminé`)
+
+  // 2. Hosted domains: HackerTarget reverse IP, InternetDB hostnames, OTX passive DNS.
+  const total = ip.includes('203.0.113') ? 70 : 12 + (h % 49)
+  const all: string[] = []
+  for (let i = 0; all.length < total; i++) {
+    const name = `${pick(OSINT_WORDS, i + h)}-${pick(OSINT_PLACES, (i * 7 + (h >>> 3)) % 97)}.${pick(OSINT_TLDS, (i * 3 + (h >>> 5)) % 89)}`
+    if (!all.includes(name)) all.push(name)
+  }
+  const citedBy = new Map<string, string[]>()
+  const discovery = (['hackertarget', 'internetdb', 'otx'] as const).filter((n) => sourceOK(n))
+  const ordered: string[] = []
+  progress('sources', 0, discovery.length, 'Recherche des domaines hébergés')
+  for (const [k, name] of discovery.entries()) {
+    await delay(rand(250, 400))
+    if (ctl.cancelled) return finish()
+    const src = source(name)
+    let found =
+      name === 'hackertarget' ? all.filter((_, i) => i % 5 !== 4) : name === 'internetdb' ? all.filter((_, i) => i % 6 === 0) : all.filter((_, i) => i % 4 === 1 || i % 5 === 4)
+    if (name === 'hackertarget' && found.length > OSINT_HT_CAP) {
+      found = found.slice(0, OSINT_HT_CAP)
+      limits.push(`HackerTarget : ${OSINT_HT_CAP} domaines sur cette IP, liste tronquée`)
+    }
+    src.count = found.length
+    src.ms = 300 + ((h >>> k) % 400)
+    for (const d of [...found].sort()) {
+      const list = citedBy.get(d) ?? []
+      if (!list.length) ordered.push(d)
+      list.push(name)
+      citedBy.set(d, list)
+    }
+    progress('sources', k + 1, discovery.length, `${sourceLabelMock[name]} : ${num(found.length)} domaines`)
+  }
+  if (ordered.length > maxHosts) limits.push(`${num(maxHosts)} domaines retenus sur ${num(ordered.length)}, plafond atteint`)
+  const kept = ordered.slice(0, maxHosts)
+  for (const d of kept) {
+    const n = addNode(d, 'domain', '')
+    for (const s of citedBy.get(d)!) if (!n.sources.includes(s)) n.sources.push(s)
+    addEdge(ip, d, 'hosts')
+  }
+
+  // 3. Resolution of the domains (A, AAAA): most still point at the address, some have moved.
+  if (opts.resolve && kept.length) {
+    const o = (n: number) => 1 + ((h >>> n) % 250)
+    const others = [
+      { ip: `104.21.${o(1)}.${o(2)}`, asn: OSINT_ASNS[0] },
+      { ip: `172.67.${o(3)}.${o(4)}`, asn: OSINT_ASNS[0] },
+      { ip: `52.84.${o(5)}.${o(6)}`, asn: OSINT_ASNS[1] },
+      { ip: `3.160.${o(7)}.${o(8)}`, asn: OSINT_ASNS[1] },
+      { ip: `51.68.${o(9)}.${o(10)}`, asn: OSINT_ASNS[2] },
+      { ip: `51.77.${o(11)}.${o(12)}`, asn: OSINT_ASNS[2] },
+      { ip: `54.36.${o(13)}.${o(14)}`, asn: OSINT_ASNS[2] },
+      { ip: `13.248.${o(15)}.${o(16)}`, asn: OSINT_ASNS[1] },
+    ]
+    for (let i = 0; i < kept.length; i++) {
+      const d = kept[i]
+      const node = c.nodes.get(d)!
+      const ips: string[] = []
+      if (i % 4 !== 3) ips.push(ip)
+      if (i % 3 === 1 || i % 4 === 3) ips.push(others[(i + h) % others.length].ip)
+      if (i % 11 === 10) ips.length = 0
+      if (ips.length) {
+        node.sources.push('dns')
+        node.data.ips = ips.join(', ')
+      }
+      for (const a of ips) {
+        if (a !== ip) {
+          const other = others.find((x) => x.ip === a)!
+          addNode(a, 'ip', 'dns', { asn: other.asn.id, asnName: other.asn.name, prefix: other.asn.prefix })
+          addNode(other.asn.id, 'asn', '', { name: other.asn.name, country: other.asn.country, rir: other.asn.rir })
+          addEdge(a, other.asn.id, 'asn')
+        }
+        addEdge(d, a, a.includes(':') ? 'aaaa' : 'a')
+      }
+      if (i % 8 === 7 || i === kept.length - 1) {
+        await delay(80)
+        if (ctl.cancelled) return finish()
+        progress('resolve', i + 1, kept.length, `Résolution DNS : ${num(i + 1)} / ${num(kept.length)} domaines`)
+      }
+    }
+  }
+
+  // 4. Pivot (depth 2): crt.sh subdomains of the first domains found.
+  if (opts.depth === 2 && sourceOK('crtsh')) {
+    const first = kept.slice(0, 10)
+    const crt = source('crtsh')
+    for (let i = 0; i < first.length; i++) {
+      await delay(120)
+      if (ctl.cancelled) return finish()
+      const subs = ['www', 'mail', 'shop', 'admin'].slice(0, 1 + ((h + i) % 3))
+      for (const s of subs) {
+        const id = `${s}.${first[i]}`
+        addNode(id, 'subdomain', 'crtsh', { firstSeen: isoDays(-60 - ((h >>> i) % 900)) })
+        addEdge(first[i], id, 'sub')
+        crt.count++
+      }
+      progress('pivot', i + 1, first.length, `crt.sh : ${num(i + 1)} / ${num(first.length)} domaines`)
+    }
+    crt.ms = first.length * 120
+  }
+  return c.done()
+}
+
+const sourceLabelMock: Record<string, string> = {
+  crtsh: 'crt.sh',
+  otx: 'OTX',
+  hackertarget: 'HackerTarget',
+  internetdb: 'InternetDB',
+  ripestat: 'RIPEstat',
+}
+
+/** Mock run from an ASN: name and country, then announced prefixes from RIPEstat (IPv4 first, shorter first). */
+async function mockOSINTFromASN(c: MockOsintCtx): Promise<OSINTGraph> {
+  const { target, h, opts, ctl, limits, addNode, addEdge, progress, source, sourceOK, finish } = c
+  const n = parseASN(target)!
+  const known = KNOWN_ASN[n] ?? OSINT_ASNS.find((a) => a.id === target)
+  progress('enrich', 0, 1, `Recherche de ${target}`)
+  await delay(rand(250, 400))
+  if (ctl.cancelled) return finish()
+  const root = addNode(target, 'asn', '', {
+    name: known?.name ?? `EXAMPLE-AS${n}`,
+    country: known?.country ?? 'DE',
+    rir: (known?.rir ?? 'ripe').toUpperCase().replace(/^RIPE$/, 'RIPE NCC'),
+  })
+  progress('enrich', 1, 1, `${target} : ${root.data.name}`)
+
+  if (sourceOK('ripestat')) {
+    const src = source('ripestat')
+    progress('sources', 0, 1, 'RIPEstat : préfixes annoncés')
+    await delay(rand(400, 600))
+    if (ctl.cancelled) return finish()
+    const prefixes: { id: string; family: string; len: number }[] = []
+    for (let i = 0; i < 20; i++) {
+      const len = [16, 17, 18, 19, 20, 22, 24][(i + h) % 7]
+      const a = 45 + ((h >>> (i % 9)) + i * 13) % 170
+      const b = (i * 37 + h) % 256
+      prefixes.push({ id: `${a}.${b}.0.0/${len}`, family: 'IPv4', len })
+    }
+    for (let i = 0; i < 10; i++) {
+      const len = [32, 36, 40, 44, 48][(i + h) % 5]
+      prefixes.push({ id: `2a0${(h + i) % 10}:${(0x1000 + ((h >>> i) * 31 + i * 257) % 0xefff).toString(16)}::/${len}`, family: 'IPv6', len })
+    }
+    prefixes.sort((x, y) => (x.family === y.family ? x.len - y.len : x.family === 'IPv4' ? -1 : 1))
+    for (const [i, p] of prefixes.entries()) {
+      addNode(p.id, 'prefix', 'ripestat', { family: p.family, firstSeen: isoDays(-200 - ((h >>> (i % 13)) % 4000)) })
+      addEdge(target, p.id, 'announces')
+    }
+    root.data.prefixes = String(prefixes.length)
+    if (!root.sources.includes('ripestat')) root.sources.push('ripestat')
+    src.count = prefixes.length
+    src.ms = 450 + (h % 300)
+    progress('sources', 1, 1, `RIPEstat : ${num(prefixes.length)} préfixes`)
+  }
+  if (opts.depth === 2) limits.push('profondeur 2 sans effet pour un ASN')
+  return c.done()
 }
 
 function mockBackendAndEvents(): { backend: Backend; events: Events } {
@@ -1309,6 +1564,7 @@ function mockBackendAndEvents(): { backend: Backend; events: Events } {
     notifications: true,
     dnsIntervalSec: 30,
     pingIntervalMs: 1000,
+    otxApiKey: '',
   }
 
   type MockMon = { info: MonitorInfo; timer?: ReturnType<typeof setInterval>; lastRun?: DNSRun; stats?: PingStats }
@@ -1672,16 +1928,21 @@ function mockBackendAndEvents(): { backend: Backend; events: Events } {
       const ctl = scans.get(scanId)
       if (ctl) ctl.cancelled = true
     },
-    async OSINTMap(runId, domain, opts) {
-      const d = norm(domain)
-      if (!d) throw 'domaine vide'
-      if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(d)) throw `domaine invalide : ${domain.trim()}`
+    async OSINTMap(runId, target, opts) {
+      const t = target.trim()
+      if (!t) throw 'point de départ vide'
+      const d = normalizeTarget(t)
+      if (
+        detectTargetKind(t) === 'domain' &&
+        !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(d)
+      )
+        throw `point de départ invalide : ${t} n'est ni un domaine, ni une IP, ni un ASN`
       if (opts.depth !== 1 && opts.depth !== 2) throw 'profondeur invalide : 1 ou 2'
       if (osintRuns.has(runId)) throw `collecte déjà en cours : ${runId}`
       const ctl = { cancelled: false }
       osintRuns.set(runId, ctl)
       try {
-        return await mockOSINT(runId, d, opts, ctl, (e) => emit('osint:progress', e))
+        return await mockOSINT(runId, d, opts, config.otxApiKey.trim(), ctl, (e) => emit('osint:progress', e))
       } finally {
         osintRuns.delete(runId)
       }

@@ -101,13 +101,23 @@ func parseCymruOrigin(line string) (cymruOrigin, error) {
 
 var trailingCC = regexp.MustCompile(`,\s*[A-Z]{2}$`)
 
-// parseCymruASName parses "13335 | US | arin | 2010-07-14 | CLOUDFLARENET, US".
-func parseCymruASName(line string) (string, error) {
+// parseCymruAS parses "13335 | US | arin | 2010-07-14 | CLOUDFLARENET, US"
+// into the AS name, country and registry.
+func parseCymruAS(line string) (name, country, rir string, err error) {
 	f := cymruFields(line)
-	if len(f) < 5 || f[4] == "" {
-		return "", errors.New("ligne Cymru invalide")
+	if len(f) < 5 {
+		return "", "", "", errors.New("ligne Cymru invalide")
 	}
-	return strings.TrimSpace(trailingCC.ReplaceAllString(f[4], "")), nil
+	return strings.TrimSpace(trailingCC.ReplaceAllString(f[4], "")), f[1], f[2], nil
+}
+
+// parseCymruASName returns the AS name of a Cymru AS line.
+func parseCymruASName(line string) (string, error) {
+	name, _, _, err := parseCymruAS(line)
+	if err == nil && name == "" {
+		err = errors.New("ligne Cymru invalide")
+	}
+	return name, err
 }
 
 // txtFunc looks up the TXT records of a name.
@@ -131,6 +141,19 @@ func OriginASN(ctx context.Context, ip netip.Addr) (asn int, name, prefix, count
 		}
 	}
 	return o.asn, name, o.prefix, o.country, o.rir, nil
+}
+
+// ASInfo returns the name, country and registry of an autonomous system
+// via Team Cymru DNS (AS<n>.asn.cymru.com).
+func ASInfo(ctx context.Context, asn int) (name, country, rir string, err error) {
+	if asn <= 0 {
+		return "", "", "", errors.New("ASN invalide")
+	}
+	txt, err := originTXT(ctx, fmt.Sprintf("AS%d.asn.cymru.com", asn))
+	if err != nil {
+		return "", "", "", err
+	}
+	return parseCymruAS(txt[0])
 }
 
 func (c *Client) cymruOrigin(ctx context.Context, ip netip.Addr) (cymruOrigin, error) {

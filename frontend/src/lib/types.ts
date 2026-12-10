@@ -20,6 +20,8 @@ export type Config = {
   notifications: boolean
   dnsIntervalSec: number
   pingIntervalMs: number
+  /** AlienVault OTX API key, optional (v0.5.0). */
+  otxApiKey: string
 }
 
 export type Resolver = { name: string; addr: string; country: string }
@@ -310,10 +312,13 @@ export type ScanReport = {
 
 // osint
 
-export type OSINTSourceName = 'crtsh' | 'otx' | 'hackertarget' | 'internetdb'
+export type OSINTSourceName = 'crtsh' | 'otx' | 'hackertarget' | 'internetdb' | 'ripestat'
+
+/** Kind of the starting point of an OSINT run, detected like the whois query. */
+export type OSINTTargetKind = 'domain' | 'ip' | 'asn'
 
 export type OSINTOptions = {
-  /** Among "crtsh" | "otx" | "hackertarget" | "internetdb". */
+  /** Among "crtsh" | "otx" | "hackertarget" | "internetdb" | "ripestat". */
   sources: string[]
   /** 1 or 2. */
   depth: number
@@ -324,10 +329,10 @@ export type OSINTOptions = {
 
 export type OSINTStage = 'sources' | 'resolve' | 'enrich' | 'pivot' | 'done'
 
-export type OSINTNodeKind = 'domain' | 'subdomain' | 'ip' | 'asn' | 'ns' | 'mx'
+export type OSINTNodeKind = 'domain' | 'subdomain' | 'ip' | 'asn' | 'ns' | 'mx' | 'prefix'
 
 export type OSINTNode = {
-  /** Host: lower-case name; IP: address; ASN: "AS<n>". */
+  /** Host: lower-case name; IP: address; ASN: "AS<n>"; prefix: CIDR. */
   id: string
   kind: OSINTNodeKind
   label: string
@@ -338,7 +343,7 @@ export type OSINTNode = {
   data: Record<string, string>
 }
 
-export type OSINTEdgeKind = 'sub' | 'a' | 'aaaa' | 'cname' | 'ns' | 'mx' | 'asn' | 'hosts'
+export type OSINTEdgeKind = 'sub' | 'a' | 'aaaa' | 'cname' | 'ns' | 'mx' | 'asn' | 'hosts' | 'announces'
 
 export type OSINTEdge = { from: string; to: string; kind: OSINTEdgeKind }
 
@@ -347,13 +352,20 @@ export type OSINTSource = { name: string; status: 'ok' | 'error' | 'skipped'; co
 export type OSINTGraph = {
   runId: string
   at: string
+  /** Starting point as typed: domain, IP or "AS<n>" (v0.5.0). */
+  target: string
+  kind: OSINTTargetKind
+  /** Equals `target` when kind is "domain", empty otherwise. */
   domain: string
   nodes: OSINTNode[]
   edges: OSINTEdge[]
   sources: OSINTSource[]
   durationMs: number
   cancelled: boolean
+  /** True when `limits` is not empty. */
   truncated: boolean
+  /** Caps reached, in French (v0.5.0). */
+  limits: string[]
 }
 
 export type PageName =

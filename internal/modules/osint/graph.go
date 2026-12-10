@@ -10,22 +10,40 @@ import (
 // graph accumulates nodes and deduplicated edges; safe for concurrent use
 // through its mutex (callers lock around batches of mutations).
 type graph struct {
-	mu        sync.Mutex
-	domain    string
-	nodes     map[string]*Node
-	edges     map[Edge]struct{}
-	truncated bool
+	mu     sync.Mutex
+	domain string // queried domain (scope); empty for an IP or ASN target
+	root   string // id of the root node, listed first
+	nodes  map[string]*Node
+	edges  map[Edge]struct{}
+	limits []string
 }
 
 func newGraph(domain string) *graph {
-	g := &graph{domain: domain, nodes: map[string]*Node{}, edges: map[Edge]struct{}{}}
-	g.node(domain, KindDomain, domain)
+	return newRootGraph(domain, KindDomain)
+}
+
+// newRootGraph returns a graph whose root node is id of the given kind.
+// Only a domain root defines a scope for subdomains.
+func newRootGraph(id, kind string) *graph {
+	g := &graph{root: id, nodes: map[string]*Node{}, edges: map[Edge]struct{}{}, limits: []string{}}
+	if kind == KindDomain {
+		g.domain = id
+	}
+	g.node(id, kind, id)
 	return g
 }
 
-// inScope tells whether host is the queried domain or one of its subdomains.
+// limit records a cap that was hit. Caller holds the lock.
+func (g *graph) limit(msg string) {
+	if !slices.Contains(g.limits, msg) {
+		g.limits = append(g.limits, msg)
+	}
+}
+
+// inScope tells whether host is the queried domain or one of its
+// subdomains; always false without a domain target.
 func (g *graph) inScope(host string) bool {
-	return inScope(g.domain, host)
+	return g.domain != "" && inScope(g.domain, host)
 }
 
 // node returns the node id, creating it with kind and label when missing.
@@ -135,11 +153,11 @@ func (g *graph) ipsByShare() []string {
 	return out
 }
 
-var kindRank = map[string]int{KindDomain: 0, KindSubdomain: 1, KindNS: 2, KindMX: 3, KindIP: 4, KindASN: 5}
+var kindRank = map[string]int{KindDomain: 0, KindSubdomain: 1, KindNS: 2, KindMX: 3, KindIP: 4, KindASN: 5, KindPrefix: 6}
 
-// snapshot returns sorted copies of nodes and edges: queried domain first,
-// then by kind and id.
-func (g *graph) snapshot() ([]Node, []Edge, bool) {
+// snapshot returns sorted copies of nodes and edges (root first, then by
+// kind and id) and of the limits.
+func (g *graph) snapshot() ([]Node, []Edge, []string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	nodes := make([]Node, 0, len(g.nodes))
@@ -154,8 +172,8 @@ func (g *graph) snapshot() ([]Node, []Edge, bool) {
 		nodes = append(nodes, c)
 	}
 	slices.SortFunc(nodes, func(a, b Node) int {
-		if (a.ID == g.domain) != (b.ID == g.domain) {
-			if a.ID == g.domain {
+		if (a.ID == g.root) != (b.ID == g.root) {
+			if a.ID == g.root {
 				return -1
 			}
 			return 1
@@ -172,5 +190,5 @@ func (g *graph) snapshot() ([]Node, []Edge, bool) {
 	slices.SortFunc(edges, func(a, b Edge) int {
 		return cmp.Or(cmp.Compare(a.From, b.From), cmp.Compare(a.To, b.To), cmp.Compare(a.Kind, b.Kind))
 	})
-	return nodes, edges, g.truncated
+	return nodes, edges, append([]string{}, g.limits...)
 }

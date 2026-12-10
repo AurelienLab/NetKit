@@ -7,8 +7,19 @@
   import Icon from '../lib/Icon.svelte'
   import ForceGraph from '../lib/ForceGraph.svelte'
   import ReportHistory from '../lib/ReportHistory.svelte'
-  import { app, cancelOsint, copyText, currentReport, pivotTo, startOsint, type Prefill } from '../lib/state.svelte'
+  import { onMount } from 'svelte'
+  import {
+    app,
+    cancelOsint,
+    copyText,
+    currentReport,
+    pivotTo,
+    startOsint,
+    takePrefill,
+    type Prefill,
+  } from '../lib/state.svelte'
   import { day, num, time } from '../lib/format'
+  import { TARGET_KIND_LABEL, detectTargetKind } from '../lib/target'
   import {
     EDGE_LABEL,
     KIND_COLOR,
@@ -18,13 +29,15 @@
     graphCounts,
     hostRows,
     isHostKind,
+    prefixRows,
     sourceLabel,
     toGraphML,
     toJSON,
     toMarkdown,
     type HostRow,
+    type PrefixRow,
   } from '../lib/osint'
-  import type { OSINTGraph, OSINTNode, OSINTSource, OSINTStage } from '../lib/types'
+  import type { OSINTGraph, OSINTNode, OSINTSource, OSINTStage, OSINTTargetKind } from '../lib/types'
 
   /* ---------- Form ---------- */
 
@@ -33,10 +46,20 @@
     { name: 'otx', label: 'OTX', hint: 'DNS passif et signalements AlienVault OTX' },
     { name: 'hackertarget', label: 'HackerTarget', hint: 'Recherche d’hôtes et IP inverse (quota gratuit limité)' },
     { name: 'internetdb', label: 'InternetDB', hint: 'Ports, noms et vulnérabilités connus des IP (Shodan)' },
+    { name: 'ripestat', label: 'RIPEstat', hint: 'Préfixes annoncés par un ASN et réseau d’une IP (RIPE NCC)' },
   ]
+  const NOT_APPLICABLE = 'sans objet pour ce point de départ'
 
-  let domain = $state(app.osint?.domain ?? '')
-  let sources = $state<Record<string, boolean>>({ crtsh: true, otx: true, hackertarget: true, internetdb: true })
+  // A « Cartographier depuis ce nœud » from elsewhere prefills the field and starts at once (explicit request).
+  const prefilled = takePrefill('osint')
+  let target = $state(prefilled || app.osint?.target || '')
+  let sources = $state<Record<string, boolean>>({
+    crtsh: true,
+    otx: true,
+    hackertarget: true,
+    internetdb: true,
+    ripestat: true,
+  })
   let depth = $state(1)
   let resolve = $state(true)
   let formError = $state('')
@@ -45,6 +68,21 @@
   const running = $derived(app.osint !== null)
   const slot = $derived(app.reports.osint)
   const report = $derived(currentReport('osint'))
+  /** Kind detected while typing, like the whois; null while the field is empty. */
+  const detected = $derived<OSINTTargetKind | null>(target.trim() ? detectTargetKind(target) : null)
+
+  /**
+   * Sources with no object for the detected kind are greyed out. For a domain nothing is greyed out
+   * (RIPEstat is simply skipped); for an IP crt.sh only serves the depth 2 pivot; for an ASN only RIPEstat serves.
+   */
+  function inapplicable(name: string, kind: OSINTTargetKind | null = detected): boolean {
+    if (kind === 'ip') return name === 'crtsh' && depth !== 2
+    if (kind === 'asn') return name !== 'ripestat'
+    return false
+  }
+
+  /** Sources that actually contribute to a run of this kind (RIPEstat brings nothing for a domain). */
+  const useful = (name: string, kind: OSINTTargetKind) => !inapplicable(name, kind) && !(kind === 'domain' && name === 'ripestat')
 
   async function submit(e: SubmitEvent) {
     e.preventDefault()
@@ -53,48 +91,86 @@
       await cancelOsint()
       return
     }
-    const d = domain.trim().toLowerCase().replace(/\.$/, '')
-    if (!d) {
-      formError = 'Indiquez un domaine, par exemple exemple.fr.'
+    await run()
+  }
+
+  /** Validates the form and starts a collection from `target` with the current options. */
+  async function run() {
+    if (app.osint) {
+      formError = 'Une collecte est déjà en cours.'
       return
     }
-    if (/\s|\/|:|@/.test(d) || !d.includes('.')) {
-      formError = 'Indiquez un domaine seul, sans schéma, chemin ni port.'
+    const t = target.trim()
+    if (!t) {
+      formError = 'Indiquez un domaine, une adresse IP ou un ASN, par exemple exemple.fr, 203.0.113.5 ou AS13335.'
       return
     }
-    const chosen = SOURCES.map((s) => s.name).filter((n) => sources[n])
-    if (!chosen.length) {
-      formError = 'Cochez au moins une source.'
+    const kind = detectTargetKind(t)
+    if (kind === 'domain' && (/\s|\/|:|@/.test(t) || !t.includes('.'))) {
+      formError = 'Indiquez un domaine, une IP ou un ASN seul, sans schéma, chemin ni port.'
+      return
+    }
+    const chosen = SOURCES.map((s) => s.name).filter((n) => sources[n] && !inapplicable(n, kind))
+    if (!chosen.some((n) => useful(n, kind))) {
+      formError =
+        kind === 'asn' ? 'Cochez RIPEstat : c’est la seule source utile pour un ASN.' : 'Cochez au moins une source.'
       return
     }
     formError = ''
     cancelling = false
     ui.selectedId = ''
-    const err = await startOsint(d, { sources: chosen, depth, resolve, maxHosts: 0 })
+    const err = await startOsint(t, { sources: chosen, depth, resolve, maxHosts: 0 })
     cancelling = false
     if (err) formError = err
   }
 
+  /** « Cartographier depuis ce nœud » : new collection from the node, same options, on this page. */
+  function mapFrom(value: string) {
+    target = value
+    void run()
+  }
+
+  onMount(() => {
+    if (prefilled) void run()
+  })
+
   /* ---------- Progress ---------- */
 
-  const STAGES: { id: OSINTStage; label: string }[] = [
-    { id: 'sources', label: 'Interrogation des sources' },
-    { id: 'resolve', label: 'Résolution DNS' },
-    { id: 'enrich', label: 'Enrichissement des IP' },
-    { id: 'pivot', label: 'Pivot par IP inverse' },
-    { id: 'done', label: 'Assemblage du graphe' },
-  ]
+  /** Stage order per starting point, as the backend runs them. */
+  const STAGES: Record<OSINTTargetKind, { id: OSINTStage; label: string }[]> = {
+    domain: [
+      { id: 'sources', label: 'Interrogation des sources' },
+      { id: 'resolve', label: 'Résolution DNS' },
+      { id: 'enrich', label: 'Enrichissement des IP' },
+      { id: 'pivot', label: 'Pivot par IP inverse' },
+      { id: 'done', label: 'Assemblage du graphe' },
+    ],
+    ip: [
+      { id: 'enrich', label: 'Enrichissement de l’adresse' },
+      { id: 'sources', label: 'Recherche des domaines hébergés' },
+      { id: 'resolve', label: 'Résolution DNS' },
+      { id: 'pivot', label: 'Sous-domaines crt.sh' },
+      { id: 'done', label: 'Assemblage du graphe' },
+    ],
+    asn: [
+      { id: 'enrich', label: 'Fiche de l’ASN' },
+      { id: 'sources', label: 'Préfixes annoncés' },
+      { id: 'done', label: 'Assemblage du graphe' },
+    ],
+  }
 
   const stage = $derived.by(() => {
     const run = app.osint
     if (!run) return null
-    const i = Math.max(0, STAGES.findIndex((s) => s.id === run.stage))
+    const stages = STAGES[run.kind]
+    const i = Math.max(0, stages.findIndex((s) => s.id === run.stage))
     const frac = run.total ? Math.min(1, run.done / run.total) : 0
     return {
       index: i,
-      label: STAGES[i].label,
+      count: stages.length,
+      label: stages[i].label,
       message: run.message || 'Démarrage de la collecte…',
-      pct: run.stage === 'done' ? 100 : ((i + frac) / (STAGES.length - 1)) * 100,
+      pct: run.stage === 'done' ? 100 : ((i + frac) / (stages.length - 1)) * 100,
     }
   })
 
@@ -109,7 +185,14 @@
   const sourceText = (s: OSINTSource) =>
     s.status === 'ok' ? num(s.count) : s.status === 'error' ? 'erreur' : 'ignorée'
   const sourceTitle = (s: OSINTSource) =>
-    s.status === 'error' ? s.error || 'Erreur' : s.status === 'skipped' ? 'Source non cochée' : `${num(s.ms)} ms`
+    s.status === 'error'
+      ? s.error || 'Erreur'
+      : s.status === 'skipped'
+        ? 'Source non cochée ou sans objet pour ce point de départ'
+        : `${num(s.ms)} ms`
+  const reportTarget = (g: OSINTGraph) => g.target || g.domain
+  /** Total announced by the ASN (data.prefixes), which may exceed the prefix nodes kept. */
+  const announced = (g: OSINTGraph) => Number(g.nodes.find((n) => n.id === g.target)?.data.prefixes ?? '') || 0
 
 
   const byId = $derived(new Map((report?.nodes ?? []).map((n) => [n.id, n])))
@@ -138,11 +221,20 @@
       ]
     }
     if (n.kind === 'ip') return [{ page: 'whois', label: 'Whois', icon: 'whois', value: n.id }]
-    if (n.kind === 'asn') {
-      const v = /^as/i.test(n.id) ? n.id.toUpperCase() : `AS${n.id}`
-      return [{ page: 'whois', label: 'Whois', icon: 'whois', value: v }]
-    }
+    if (n.kind === 'asn') return [{ page: 'whois', label: 'Whois', icon: 'whois', value: asnValue(n.id) }]
+    if (n.kind === 'prefix') return [{ page: 'whois', label: 'Whois', icon: 'whois', value: n.id.split('/')[0] }]
     return []
+  })
+
+  const asnValue = (id: string) => (/^as/i.test(id) ? id.toUpperCase() : `AS${id}`)
+
+  /** Value to start a new collection from the selected node, or '' when it cannot be a starting point. */
+  const remapValue = $derived.by(() => {
+    const n = selected
+    if (!n || !report) return ''
+    if (n.kind !== 'domain' && n.kind !== 'ip' && n.kind !== 'asn') return ''
+    const v = n.kind === 'asn' ? asnValue(n.id) : n.id
+    return v === reportTarget(report) ? '' : v
   })
 
   const formatValue = (key: string, value: string) => (key === 'firstSeen' ? day(value) : value)
@@ -197,6 +289,44 @@
   })
 
   const ariaSort = (k: SortKey) => (sortKey === k ? (sortDir === 1 ? 'ascending' : 'descending') : undefined)
+
+  /* ---------- Prefix list (ASN runs) ---------- */
+
+  type PSortKey = 'prefix' | 'family' | 'firstSeen'
+  const PCOLUMNS: { key: PSortKey; label: string }[] = [
+    { key: 'prefix', label: 'Préfixe' },
+    { key: 'family', label: 'Famille' },
+    { key: 'firstSeen', label: 'Première annonce' },
+  ]
+  let pSortKey = $state<PSortKey | ''>('')
+  let pSortDir = $state<1 | -1>(1)
+
+  function pSortBy(k: PSortKey) {
+    if (pSortKey === k) pSortDir = pSortDir === 1 ? -1 : 1
+    else {
+      pSortKey = k
+      pSortDir = 1
+    }
+  }
+
+  const listMode = $derived<'prefix' | 'host'>(report?.kind === 'asn' ? 'prefix' : 'host')
+  const allPrefixes = $derived(report ? prefixRows(report) : [])
+  const listTotal = $derived(listMode === 'prefix' ? allPrefixes.length : allRows.length)
+
+  const pCompare: Record<PSortKey, (a: PrefixRow, b: PrefixRow) => number> = {
+    prefix: (a, b) => ipKey(a.prefix.split('/')[0]).localeCompare(ipKey(b.prefix.split('/')[0])),
+    family: (a, b) => a.family.localeCompare(b.family),
+    firstSeen: (a, b) => (a.firstSeen || '~').localeCompare(b.firstSeen || '~'),
+  }
+
+  const prefixList = $derived.by(() => {
+    const q = filter.trim().toLowerCase()
+    const list = q ? allPrefixes.filter((p) => [p.prefix, p.family].some((v) => v.toLowerCase().includes(q))) : allPrefixes
+    if (!pSortKey) return list // graph order: IPv4 first, shorter first
+    const cmp = pCompare[pSortKey]
+    return [...list].sort((a, b) => cmp(a, b) * pSortDir || a.prefix.localeCompare(b.prefix))
+  })
+  const pAriaSort = (k: PSortKey) => (pSortKey === k ? (pSortDir === 1 ? 'ascending' : 'descending') : undefined)
 </script>
 
 <div class="page">
@@ -208,30 +338,43 @@
           Mode passif
         </span>
       </div>
-      <p>Sous-domaines, adresses IP et ASN d’un domaine, d’après des registres, journaux de certificats et bases publiques.</p>
+      <p>
+        Sous-domaines, adresses IP, ASN et préfixes depuis un domaine, une IP ou un ASN, d’après des registres, journaux
+        de certificats et bases publiques.
+      </p>
     </div>
   </header>
 
-  <form class="panel form" onsubmit={submit} novalidate>
-    <label class="field domain">
-      <span>Domaine</span>
+  <form class="panel form osint-form" onsubmit={submit} novalidate>
+    <div class="field domain">
+      <label for="osint-target">Point de départ</label>
       <input
+        id="osint-target"
         type="text"
         class="mono"
-        bind:value={domain}
-        placeholder="exemple.fr"
+        bind:value={target}
+        placeholder="exemple.fr, 203.0.113.5 ou AS13335"
         autocomplete="off"
         spellcheck="false"
         disabled={running}
-        aria-invalid={formError && !domain.trim() ? 'true' : undefined}
+        aria-describedby="osint-kind"
+        aria-invalid={formError && !target.trim() ? 'true' : undefined}
       />
-    </label>
+      <span id="osint-kind" class="kind-hint" aria-live="polite">
+        {#if detected}
+          <span class="badge info">{TARGET_KIND_LABEL[detected]}</span>
+        {:else}
+          <span class="muted">Domaine, adresse IP ou ASN</span>
+        {/if}
+      </span>
+    </div>
     <fieldset class="field sources" disabled={running}>
       <legend>Sources</legend>
       <div class="row checks">
         {#each SOURCES as s (s.name)}
-          <label class="toggle" title={s.hint}>
-            <input type="checkbox" bind:checked={sources[s.name]} />
+          {@const off = inapplicable(s.name)}
+          <label class="toggle" class:off title={off ? NOT_APPLICABLE : s.hint}>
+            <input type="checkbox" bind:checked={sources[s.name]} disabled={off} />
             {s.label}
           </label>
         {/each}
@@ -241,7 +384,13 @@
       <legend>Profondeur</legend>
       <div class="segmented">
         <label><input type="radio" name="depth" value={1} bind:group={depth} />1 pivot</label>
-        <label title="Ajoute les domaines voisins trouvés par IP inverse (HackerTarget)">
+        <label
+          title={detected === 'asn'
+            ? 'Sans effet pour un ASN'
+            : detected === 'ip'
+              ? 'Ajoute les sous-domaines crt.sh des premiers domaines trouvés'
+              : 'Ajoute les domaines voisins trouvés par IP inverse (HackerTarget)'}
+        >
           <input type="radio" name="depth" value={2} bind:group={depth} />2 pivots
         </label>
       </div>
@@ -272,9 +421,10 @@
     <section class="panel" aria-labelledby="run-title" aria-live="polite">
       <div class="panel-head">
         <h2 id="run-title" class="row">
-          <span class="mono">{app.osint.domain}</span>
+          <span class="mono">{app.osint.target}</span>
+          <span class="badge info">{TARGET_KIND_LABEL[app.osint.kind]}</span>
         </h2>
-        <span class="muted small">Étape {stage.index + 1} sur {STAGES.length} · {stage.label}</span>
+        <span class="muted small">Étape {stage.index + 1} sur {stage.count} · {stage.label}</span>
       </div>
       <div
         class="progress"
@@ -291,7 +441,8 @@
   {:else if report && counts}
     <div class="current row">
       <div class="grow row title">
-        <span class="mono">{report.domain}</span>
+        <span class="mono">{reportTarget(report)}</span>
+        <span class="badge info">{TARGET_KIND_LABEL[report.kind]}</span>
         <span class="muted small">{time(report.at)}</span>
       </div>
       <div class="row exports">
@@ -320,7 +471,17 @@
         </div>
       </div>
     {/if}
-    {#if report.truncated}
+    {#if report.limits.length}
+      <div class="banner warn" role="status">
+        <Icon name="alert" />
+        <div class="grow">
+          <strong>Plafonds atteints</strong>
+          <ul class="limits">
+            {#each report.limits as l, i (i)}<li>{l}</li>{/each}
+          </ul>
+        </div>
+      </div>
+    {:else if report.truncated}
       <div class="banner warn" role="status">
         <Icon name="alert" />
         <div class="grow">
@@ -344,11 +505,40 @@
     </div>
 
     <div class="counters four">
-      <div class="counter">
-        <div class="label">Sous-domaines</div>
-        <div class="value">{num(counts.subdomains)}</div>
-        <div class="sub">noms trouvés sous {report.domain}</div>
-      </div>
+      {#if report.kind === 'asn'}
+        <div class="counter">
+          <div class="label">Préfixes</div>
+          <div class="value" style:color={counts.prefixes ? 'var(--info)' : undefined}>{num(counts.prefixes)}</div>
+          <div class="sub">
+            {announced(report) > counts.prefixes
+              ? `sur ${num(announced(report))} annoncés par ${report.target}`
+              : `annoncés par ${report.target}`}
+          </div>
+        </div>
+        <div class="counter">
+          <div class="label">IPv4</div>
+          <div class="value">{num(counts.prefixes4)}</div>
+          <div class="sub">préfixes IPv4</div>
+        </div>
+        <div class="counter">
+          <div class="label">IPv6</div>
+          <div class="value">{num(counts.prefixes6)}</div>
+          <div class="sub">préfixes IPv6</div>
+        </div>
+      {:else}
+      {#if report.kind === 'ip'}
+        <div class="counter">
+          <div class="label">Domaines hébergés</div>
+          <div class="value" style:color={counts.domains ? 'var(--accent)' : undefined}>{num(counts.domains)}</div>
+          <div class="sub">vus sur {report.target}</div>
+        </div>
+      {:else}
+        <div class="counter">
+          <div class="label">Sous-domaines</div>
+          <div class="value">{num(counts.subdomains)}</div>
+          <div class="sub">noms trouvés sous {report.domain}</div>
+        </div>
+      {/if}
       <div class="counter">
         <div class="label">Adresses IP</div>
         <div class="value" style:color={counts.ips ? 'var(--info)' : undefined}>{num(counts.ips)}</div>
@@ -359,6 +549,7 @@
         <div class="value" style:color={counts.asns ? 'var(--warning)' : undefined}>{num(counts.asns)}</div>
         <div class="sub">réseaux d’hébergement</div>
       </div>
+      {/if}
       <div class="counter">
         <div class="label">Signalés</div>
         <div class="value" style:color={counts.flagged ? 'var(--error)' : undefined}>{num(counts.flagged)}</div>
@@ -390,7 +581,7 @@
       >
         <Icon name="list" size={15} />
         Liste
-        <span class="count mono">{num(allRows.length)}</span>
+        <span class="count mono">{num(listTotal)}</span>
       </button>
     </div>
 
@@ -404,6 +595,56 @@
               selectedId={ui.selectedId}
               onselect={(id) => (ui.selectedId = id)}
             />
+          </div>
+        {:else if listMode === 'prefix'}
+          <div class="panel list-panel">
+            <div class="row list-head">
+              <input
+                type="text"
+                class="grow"
+                bind:value={filter}
+                placeholder="Filtrer par préfixe ou famille"
+                aria-label="Filtrer les préfixes"
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <span class="muted small">{num(prefixList.length)} / {num(allPrefixes.length)}</span>
+            </div>
+            {#if prefixList.length}
+              <div class="table-wrap">
+                <table class="data">
+                  <thead>
+                    <tr>
+                      {#each PCOLUMNS as c (c.key)}
+                        <th aria-sort={pAriaSort(c.key)}>
+                          <button type="button" class="sort" class:on={pSortKey === c.key} onclick={() => pSortBy(c.key)}>
+                            {c.label}
+                            {#if pSortKey === c.key}
+                              <span class="arrow" class:up={pSortDir === 1}><Icon name="arrow-down" size={12} /></span>
+                            {/if}
+                          </button>
+                        </th>
+                      {/each}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {#each prefixList as p (p.id)}
+                      <tr class:sel={p.id === ui.selectedId} onclick={() => (ui.selectedId = p.id)}>
+                        <td class="mono">
+                          <button type="button" class="link mono" onclick={() => (ui.selectedId = p.id)}>{p.prefix}</button>
+                        </td>
+                        <td>{p.family}</td>
+                        <td>{p.firstSeen ? day(p.firstSeen) : '–'}</td>
+                      </tr>
+                    {/each}
+                  </tbody>
+                </table>
+              </div>
+            {:else}
+              <p class="muted small">
+                {allPrefixes.length ? 'Aucun préfixe ne correspond au filtre.' : 'Aucun préfixe annoncé (RIPEstat non cochée ou sans réponse).'}
+              </p>
+            {/if}
           </div>
         {:else}
           <div class="panel list-panel">
@@ -479,8 +720,20 @@
             <div class="node-label mono">{selected.label}</div>
           </div>
 
-          {#if pivots.length}
+          {#if pivots.length || remapValue}
             <div class="pivots">
+              {#if remapValue}
+                <button
+                  type="button"
+                  class="btn small primary"
+                  disabled={running}
+                  title="Nouvelle collecte avec ce nœud comme point de départ, mêmes options"
+                  onclick={() => mapFrom(remapValue)}
+                >
+                  <Icon name="map" size={14} />
+                  Cartographier depuis ce nœud
+                </button>
+              {/if}
               {#each pivots as p (p.page)}
                 <button type="button" class="btn small" onclick={() => pivotTo(p.page, p.value)}>
                   <Icon name={p.icon} size={14} />
@@ -528,16 +781,17 @@
           {/if}
         {:else}
           <p class="muted small">
-            Cliquez sur un nœud de la carte ou un hôte de la liste pour afficher ses faits, ses sources et ses relations,
-            puis pivoter vers l’inspecteur DNS, le whois ou le certificat TLS.
+            Cliquez sur un nœud de la carte ou une ligne de la liste pour afficher ses faits, ses sources et ses relations,
+            puis pivoter vers l’inspecteur DNS, le whois ou le certificat TLS, ou cartographier depuis ce nœud.
           </p>
         {/if}
       </aside>
     </div>
   {:else}
     <div class="empty">
-      Saisissez un domaine, puis cartographiez. La collecte lit des bases publiques (journaux de certificats, DNS passif,
-      recherche d’hôtes) sans jamais contacter les hôtes découverts ; la résolution passe par 1.1.1.1.
+      Saisissez un domaine, une adresse IP ou un ASN, puis cartographiez. La collecte lit des bases publiques (journaux
+      de certificats, DNS passif, recherche d’hôtes, préfixes annoncés) sans jamais contacter les hôtes découverts ; la
+      résolution passe par 1.1.1.1.
     </div>
   {/if}
 
@@ -573,9 +827,41 @@
   .form .domain {
     flex: 1 1 220px;
   }
+  .field.domain > label {
+    font-size: 12.5px;
+    color: var(--muted);
+  }
+  /* The detected-kind badge hangs below the input so that the other controls stay bottom-aligned with it. */
+  .osint-form {
+    row-gap: 30px;
+    padding-bottom: 36px;
+  }
+  .field.domain {
+    position: relative;
+  }
+  .kind-hint {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    display: flex;
+    align-items: center;
+    height: 20px;
+    margin-top: 6px;
+    font-size: 12px;
+    white-space: nowrap;
+  }
   .checks {
     gap: 14px;
     height: 34px;
+  }
+  .toggle.off {
+    cursor: default;
+    opacity: 0.45;
+  }
+  .limits {
+    margin: 4px 0 0;
+    padding-left: 18px;
+    font-size: 12.5px;
   }
   .resolve {
     height: 34px;
