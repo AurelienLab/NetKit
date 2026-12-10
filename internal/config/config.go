@@ -24,7 +24,7 @@ type Config struct {
 
 func Default() Config {
 	return Config{
-		GitHubRepo:            "",
+		GitHubRepo:            "AurelienLab/NetKit",
 		CheckUpdatesOnStartup: true,
 		Notifications:         true,
 		DNSIntervalSec:        30,
